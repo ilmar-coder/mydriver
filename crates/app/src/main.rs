@@ -10,7 +10,7 @@ use cliente::Config;
 use detectar::{Impressora, Origem};
 use eframe::egui::{self, Color32, RichText};
 use mydriver_atualizacao as atualizacao;
-use mydriver_comum::{Assinatura, Candidato, Motivo, PedidoBusca, RespostaBusca};
+use mydriver_comum::{normalizar_fabricante, Aplicativo, Assinatura, Candidato, Motivo, PedidoBusca, RespostaBusca};
 use std::sync::mpsc::{channel, Receiver, Sender};
 
 enum Msg {
@@ -21,6 +21,13 @@ enum Msg {
     Teste(Result<String, String>),
     Versao(Result<Option<atualizacao::Release>, String>),
     Atualizado(Result<std::path::PathBuf, String>),
+    Aplicativos(String, Result<Vec<Aplicativo>, String>),
+}
+
+/// Aplicativos da marca da última busca.
+struct Apps {
+    marca: String,
+    lista: Option<Result<Vec<Aplicativo>, String>>,
 }
 
 struct Busca {
@@ -47,6 +54,7 @@ struct App {
     nova_versao: Option<atualizacao::Release>,
     atualizando: bool,
     erro_atualizacao: Option<String>,
+    apps: Option<Apps>,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
 }
@@ -75,6 +83,7 @@ impl App {
             nova_versao: None,
             atualizando: false,
             erro_atualizacao: None,
+            apps: None,
             tx,
             rx,
         };
@@ -109,6 +118,46 @@ impl App {
                 cliente::avisar_nao_encontrado(&cfg, &pedido);
             }
             let _ = t.send(Msg::Resultado(titulo, pedido, r));
+        });
+    }
+
+    /// Busca os aplicativos da marca, se ainda não for a mesma da tela.
+    fn buscar_aplicativos(&mut self, marca: &str) {
+        let canon = normalizar_fabricante(marca);
+        if canon.is_empty() || self.apps.as_ref().is_some_and(|a| normalizar_fabricante(&a.marca) == canon) {
+            return;
+        }
+        self.apps = Some(Apps { marca: marca.to_string(), lista: None });
+        let cfg = self.cfg.clone();
+        let t = self.tx.clone();
+        let m = marca.to_string();
+        std::thread::spawn(move || {
+            let r = cliente::aplicativos(&cfg, &m);
+            let _ = t.send(Msg::Aplicativos(m, r));
+        });
+    }
+
+    fn baixar_aplicativo(&mut self, a: &Aplicativo, abrir: bool) {
+        self.ocupado = true;
+        let cfg = self.cfg.clone();
+        let t = self.tx.clone();
+        let a = a.clone();
+        self.log.push(format!("Aplicativo {} ({})", a.nome, a.fabricante));
+        std::thread::spawn(move || {
+            let log = |s: String| {
+                let _ = t.send(Msg::Log(s));
+            };
+            let r = (|| {
+                let caminho = cliente::baixar_aplicativo(&cfg, &a, &mut |s| log(s))?;
+                if abrir {
+                    instalar::abrir_programa(&caminho)?;
+                    Ok(format!("Instalador de {} aberto. Siga as telas dele.", a.nome))
+                } else {
+                    instalar::abrir_pasta(caminho.parent().unwrap_or(&caminho));
+                    Ok(format!("{} salvo em {}", a.nome, caminho.display()))
+                }
+            })();
+            let _ = t.send(Msg::Fim(r));
         });
     }
 
@@ -154,6 +203,15 @@ impl App {
                 }
                 Msg::Resultado(titulo, pedido, r) => {
                     self.buscando = false;
+                    // Marca: a detectada, a do driver encontrado ou a 1ª palavra digitada.
+                    let marca = pedido
+                        .fabricante
+                        .clone()
+                        .or_else(|| r.as_ref().ok().and_then(|x| x.candidatos.first()).map(|c| c.fabricante.clone()))
+                        .or_else(|| pedido.modelo.as_deref().and_then(|m| m.split_whitespace().next()).map(String::from));
+                    if let Some(m) = marca {
+                        self.buscar_aplicativos(&m);
+                    }
                     if let Some(b) = &mut self.busca {
                         if b.titulo == titulo && b.pedido.modelo == pedido.modelo {
                             b.resposta = r;
@@ -171,6 +229,13 @@ impl App {
                             self.log.push(format!("OK: {s}"));
                         }
                         Err(e) => self.log.push(format!("ERRO: {e}")),
+                    }
+                }
+                Msg::Aplicativos(marca, r) => {
+                    if let Some(a) = &mut self.apps {
+                        if a.marca == marca {
+                            a.lista = Some(r);
+                        }
                     }
                 }
                 Msg::Teste(r) => self.teste_config = Some(r),
@@ -415,6 +480,58 @@ impl App {
         }
         if let Some((c, inst)) = acao {
             self.baixar(&c, inst);
+        }
+        self.lista_aplicativos(ui);
+    }
+
+    fn lista_aplicativos(&mut self, ui: &mut egui::Ui) {
+        let Some(apps) = &self.apps else { return };
+        let mut acao: Option<(Aplicativo, bool)> = None;
+        match &apps.lista {
+            None => {
+                ui.add_space(14.0);
+                ui.spinner();
+            }
+            Some(Err(e)) => {
+                ui.add_space(14.0);
+                ui.label(RichText::new(format!("Aplicativos: {e}")).small());
+            }
+            Some(Ok(v)) if v.is_empty() => {}
+            Some(Ok(v)) => {
+                ui.add_space(14.0);
+                ui.separator();
+                ui.heading(format!("Aplicativos {}", v[0].fabricante));
+                ui.label(RichText::new("Utilitários da marca (scanner, configuração de rede...). O instalador abre normalmente, como se baixado do site do fabricante.").small());
+                ui.add_space(4.0);
+                egui::Grid::new("apps").striped(true).num_columns(3).spacing([12.0, 6.0]).show(ui, |ui| {
+                    for a in v {
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new(&a.nome).strong());
+                            if let Some(d) = &a.descricao {
+                                ui.label(RichText::new(d).small());
+                            }
+                        });
+                        ui.label(format!(
+                            "{}\n{} MB",
+                            a.versao.as_deref().unwrap_or("-"),
+                            (a.tamanho as f64 / 1e6).max(0.1).round()
+                        ));
+                        ui.horizontal(|ui| {
+                            let rotulo = if cfg!(windows) { "Baixar e abrir" } else { "Baixar" };
+                            if ui.add_enabled(!self.ocupado, egui::Button::new(rotulo)).clicked() {
+                                acao = Some((a.clone(), cfg!(windows)));
+                            }
+                            if cfg!(windows) && ui.add_enabled(!self.ocupado, egui::Button::new("Só baixar")).clicked() {
+                                acao = Some((a.clone(), false));
+                            }
+                        });
+                        ui.end_row();
+                    }
+                });
+            }
+        }
+        if let Some((a, abrir)) = acao {
+            self.baixar_aplicativo(&a, abrir);
         }
     }
 }

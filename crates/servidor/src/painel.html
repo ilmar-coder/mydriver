@@ -54,6 +54,25 @@ progress{width:100%}a{color:var(--ac)}
   </section>
 
   <section class="card">
+    <h2>Aplicativos</h2>
+    <p class="mut">Utilitários das marcas: Epson Scan, configuração de impressora de rede, painéis de manutenção... O instalador fica guardado inteiro, sem abrir. Marca, nome e versão em branco saem do próprio arquivo (quando ele informa).</p>
+    <div class="row">
+      <input type="text" id="app-fab" list="lista-fabs" placeholder="Marca (ex.: Epson)">
+      <input type="text" id="app-nome" placeholder="Nome (ex.: EpsonNet Config)">
+      <input type="text" id="app-ver" placeholder="Versão" style="max-width:120px">
+    </div>
+    <div class="row" style="margin-top:8px">
+      <input type="text" id="app-desc" placeholder="Para que serve (ex.: configurar IP da impressora de rede)">
+      <button class="sec" onclick="document.getElementById('app-arqs').click()">Escolher instalador…</button>
+      <input type="file" id="app-arqs" multiple hidden onchange="enviarApp(this.files)">
+    </div>
+    <datalist id="lista-fabs"></datalist>
+    <div id="app-envio" class="mut" style="margin-top:8px"></div>
+    <progress id="app-prog" value="0" max="1" hidden></progress>
+    <div class="tw"><table id="apps"></table></div>
+  </section>
+
+  <section class="card">
     <h2>Procurar modelo</h2>
     <div class="row"><input type="text" id="q" placeholder="ex.: deskjet 2700, L3150, M404" onkeydown="if(event.key==='Enter')procurar()"><button onclick="procurar()">Procurar</button></div>
     <div class="tw"><table id="res"></table></div>
@@ -68,7 +87,7 @@ progress{width:100%}a{color:var(--ac)}
 let token = '';
 try { token = localStorage.getItem('mydriver-token') || '' } catch (e) {}
 document.getElementById('token').value = token;
-function salvarToken(){ token = document.getElementById('token').value.trim(); try{localStorage.setItem('mydriver-token', token)}catch(e){} tudo(); fabricantes() }
+function salvarToken(){ token = document.getElementById('token').value.trim(); try{localStorage.setItem('mydriver-token', token)}catch(e){} tudo(); fabricantes(); aplicativos() }
 const H = () => ({ 'Authorization': 'Bearer ' + token });
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const mb = b => b > 1e9 ? (b/1e9).toFixed(1)+' GB' : (b/1e6).toFixed(1)+' MB';
@@ -123,6 +142,7 @@ async function fabricantes(){
   const el = document.getElementById('fabs');
   try {
     const r = await api('api/v1/catalogo');
+    document.getElementById('lista-fabs').innerHTML = r.map(f => `<option value="${esc(f.fabricante)}">`).join('');
     el.innerHTML = r.map(f => `<button class="sec" data-f="${esc(f.chave)}" onclick="modelosDe(this.dataset.f)">${esc(f.fabricante)} <span class="mut">${f.modelos}</span></button>`).join('')
       || '<span class="mut">A biblioteca ainda está vazia.</span>';
   } catch(e) { el.innerHTML = `<span class="erro">${esc(e.message)}</span>` }
@@ -150,14 +170,11 @@ async function fila(){
     }).join('');
   } catch(e) { t.innerHTML = `<tr><td class="mut">${esc(e.message)}</td></tr>` }
 }
-async function enviar(files){
-  if(!files.length) return;
+// Sobe os arquivos para um lote novo do servidor e devolve o id do lote.
+async function subirLote(files, st, pr){
   const lote = Date.now().toString(36) + Math.random().toString(36).slice(2,8);
-  const raiz = (files[0].webkitRelativePath || '').split('/')[0];
-  const nome = raiz || (files.length === 1 ? files[0].name : 'envio-' + lote);
   const total = [...files].reduce((s,f)=>s+f.size,0); let feito = 0;
-  const st = document.getElementById('envio'), pr = document.getElementById('prog'); pr.hidden = false; pr.max = total || 1;
-  try {
+  pr.hidden = false; pr.max = total || 1;
     for (const f of files) {
       const rel = f.webkitRelativePath ? f.webkitRelativePath.split('/').slice(1).join('/') : f.name;
       st.textContent = `Enviando ${rel} (${mb(feito)} de ${mb(total)})…`;
@@ -176,14 +193,54 @@ async function enviar(files){
       }
       feito += f.size; pr.value = feito;
     }
+  return lote;
+}
+async function enviar(files){
+  if(!files.length) return;
+  const raiz = (files[0].webkitRelativePath || '').split('/')[0];
+  const st = document.getElementById('envio'), pr = document.getElementById('prog');
+  try {
+    const lote = await subirLote(files, st, pr);
+    const nome = raiz || (files.length === 1 ? files[0].name : 'envio-' + lote);
     const r = await api(`api/v1/envio/${lote}/concluir?nome=${encodeURIComponent(nome)}`, { method:'POST' });
     st.innerHTML = `<span class="ok">Enviado. Processamento #${r.ingestao} na fila.</span>`; fila();
   } catch(e) { st.innerHTML = `<span class="erro">Falhou: ${esc(e.message)}</span>` }
   pr.hidden = true;
 }
+async function enviarApp(files){
+  if(!files.length) return;
+  const st = document.getElementById('app-envio'), pr = document.getElementById('app-prog');
+  const v = id => encodeURIComponent(document.getElementById(id).value.trim());
+  try {
+    const lote = await subirLote(files, st, pr);
+    st.textContent = 'Guardando…';
+    const r = await api(`api/v1/envio/${lote}/aplicativo?fabricante=${v('app-fab')}&nome=${v('app-nome')}&versao=${v('app-ver')}&descricao=${v('app-desc')}`, { method:'POST' });
+    st.innerHTML = `<span class="ok">Guardado: ${r.map(a => esc(`${a.nome} (${a.fabricante})`)).join(', ')}.</span>`;
+    for (const id of ['app-nome','app-ver','app-desc']) document.getElementById(id).value = '';
+    aplicativos();
+  } catch(e) { st.innerHTML = `<span class="erro">Falhou: ${esc(e.message)}</span>` }
+  pr.hidden = true; document.getElementById('app-arqs').value = '';
+}
+async function aplicativos(){
+  const t = document.getElementById('apps');
+  try {
+    const r = await api('api/v1/aplicativos');
+    t.innerHTML = r.length ? '<tr><th>Marca</th><th>Aplicativo</th><th>Versão</th><th>Tamanho</th><th></th></tr>' + r.map(a =>
+      `<tr><td>${esc(a.fabricante)}</td><td>${esc(a.nome)}<div class="mut">${esc(a.descricao || '')}${a.descricao ? ' · ' : ''}${esc(a.arquivo)}</div></td>
+        <td>${esc(a.versao || '—')}</td><td>${mb(a.tamanho)}</td>
+        <td><a href="api/v1/aplicativos/${a.sha256}/baixar?token=${encodeURIComponent(token)}">baixar</a>
+          · <a href="#" data-s="${a.sha256}" data-n="${esc(a.nome)}" onclick="apagarApp(this.dataset.s, this.dataset.n);return false">apagar</a></td></tr>`).join('')
+      : '<tr><td class="mut">Nenhum aplicativo guardado ainda.</td></tr>';
+  } catch(e) { t.innerHTML = `<tr><td class="mut">${esc(e.message)}</td></tr>` }
+}
+async function apagarApp(sha, nome){
+  if (!confirm(`Apagar o aplicativo "${nome}" da biblioteca?`)) return;
+  try { await api('api/v1/aplicativos/' + sha, { method:'DELETE' }); aplicativos() }
+  catch(e) { alert(e.message) }
+}
 function tudo(){ stats(); fila() }
 fetch('api/v1/versao').then(r=>r.json()).then(v=>document.getElementById('ver').textContent='v'+v.servidor).catch(()=>{});
-tudo(); fabricantes(); setInterval(()=>{ if(token) tudo() }, 15000);
+tudo(); fabricantes(); aplicativos(); setInterval(()=>{ if(token) tudo() }, 15000);
 </script>
 </body>
 </html>

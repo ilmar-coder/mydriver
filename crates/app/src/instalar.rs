@@ -141,6 +141,20 @@ pub fn abrir_pasta(p: &Path) {
     let _ = std::process::Command::new(prog).arg(p).spawn();
 }
 
+/// Abre o instalador de um aplicativo (o Windows pede permissão se precisar).
+pub fn abrir_programa(p: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        crate::detectar::powershell(&format!("Start-Process -FilePath {}", ps(&p.display().to_string())))?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        abrir_pasta(p.parent().unwrap_or(p));
+        Ok(())
+    }
+}
+
 pub fn abrir_url(u: &str) {
     if cfg!(windows) {
         let _ = std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", u]).spawn();

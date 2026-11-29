@@ -1,6 +1,7 @@
 //! MyDriver servidor: biblioteca de drivers de impressora.
 
 pub mod api;
+pub mod aplicativos;
 pub mod busca;
 pub mod catalogo;
 pub mod config;

@@ -210,6 +210,22 @@ pub struct ManifestoPacote {
     pub arquivos: Vec<ArquivoPacote>,
 }
 
+/// Aplicativo da marca (utilitário de scanner, configuração de rede...),
+/// guardado inteiro como o fabricante distribui.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Aplicativo {
+    pub sha256: String,
+    pub fabricante: String,
+    pub fabricante_canon: String,
+    pub nome: String,
+    pub versao: Option<String>,
+    pub descricao: Option<String>,
+    /// Nome do arquivo original (ex.: EpsonNetConfig.exe).
+    pub arquivo: String,
+    pub tamanho: u64,
+    pub criado_em: String,
+}
+
 /// ID do pacote: SHA-256 da lista ordenada `caminho\tsha256\n`.
 /// Dois pacotes com o mesmo conteúdo têm o mesmo ID, em qualquer pasta.
 pub fn id_pacote(arquivos: &[ArquivoPacote]) -> String {

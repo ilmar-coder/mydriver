@@ -2,12 +2,12 @@
 //! de ingestão.
 
 use anyhow::Result;
-use mydriver_comum::{Arch, ArquivoPacote, Assinatura, ManifestoPacote, ModeloPacote};
+use mydriver_comum::{Aplicativo, Arch, ArquivoPacote, Assinatura, ManifestoPacote, ModeloPacote};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use std::path::Path;
 
-const VERSAO_ESQUEMA: i64 = 1;
+const VERSAO_ESQUEMA: i64 = 2;
 
 const ESQUEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS pacote(
@@ -95,6 +95,19 @@ CREATE TABLE IF NOT EXISTS ingestao(
     log TEXT
 );
 CREATE INDEX IF NOT EXISTS ingestao_status ON ingestao(status);
+
+CREATE TABLE IF NOT EXISTS aplicativo(
+    sha256 TEXT PRIMARY KEY,
+    fabricante TEXT NOT NULL,
+    fabricante_canon TEXT NOT NULL,
+    nome TEXT NOT NULL,
+    versao TEXT,
+    descricao TEXT,
+    arquivo TEXT NOT NULL,
+    tamanho INTEGER NOT NULL,
+    criado_em TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS aplicativo_fab ON aplicativo(fabricante_canon);
 
 CREATE TABLE IF NOT EXISTS nao_encontrado(
     id INTEGER PRIMARY KEY,
@@ -217,7 +230,8 @@ pub fn remover_pacote(conn: &Connection, id: &str) -> Result<bool> {
 /// Arquivos guardados que nenhum pacote usa mais.
 pub fn blobs_orfaos(conn: &Connection) -> Result<Vec<String>> {
     let mut st = conn.prepare(
-        "SELECT b.sha256 FROM blob b WHERE NOT EXISTS (SELECT 1 FROM arquivo a WHERE a.sha256=b.sha256)",
+        "SELECT b.sha256 FROM blob b WHERE NOT EXISTS (SELECT 1 FROM arquivo a WHERE a.sha256=b.sha256)
+           AND NOT EXISTS (SELECT 1 FROM aplicativo x WHERE x.sha256=b.sha256)",
     )?;
     let v = st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
     Ok(v)
@@ -401,6 +415,85 @@ pub fn catalogo_modelos(conn: &Connection, fabricante_canon: &str) -> Result<Vec
         })?
         .collect::<Result<_, _>>()?;
     Ok(v)
+}
+
+// ------------------------------------------------------------------ aplicativos
+
+pub fn salvar_aplicativo(conn: &Connection, a: &Aplicativo) -> Result<()> {
+    conn.execute(
+        "INSERT OR IGNORE INTO blob(sha256, tamanho) VALUES (?1,?2)",
+        params![a.sha256, a.tamanho as i64],
+    )?;
+    conn.execute(
+        "INSERT INTO aplicativo(sha256, fabricante, fabricante_canon, nome, versao, descricao, arquivo, tamanho, criado_em)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
+         ON CONFLICT(sha256) DO UPDATE SET fabricante=?2, fabricante_canon=?3, nome=?4, versao=?5,
+             descricao=?6, arquivo=?7",
+        params![
+            a.sha256, a.fabricante, a.fabricante_canon, a.nome, a.versao, a.descricao, a.arquivo,
+            a.tamanho as i64, a.criado_em
+        ],
+    )?;
+    Ok(())
+}
+
+/// Aplicativos de uma marca (canônica), ou todos.
+pub fn aplicativos(conn: &Connection, fabricante_canon: Option<&str>) -> Result<Vec<Aplicativo>> {
+    let mut st = conn.prepare(
+        "SELECT sha256, fabricante, fabricante_canon, nome, versao, descricao, arquivo, tamanho, criado_em
+         FROM aplicativo WHERE ?1 IS NULL OR fabricante_canon=?1
+         ORDER BY fabricante COLLATE NOCASE, nome COLLATE NOCASE, criado_em DESC",
+    )?;
+    let v = st
+        .query_map([fabricante_canon], |r| {
+            Ok(Aplicativo {
+                sha256: r.get(0)?,
+                fabricante: r.get(1)?,
+                fabricante_canon: r.get(2)?,
+                nome: r.get(3)?,
+                versao: r.get(4)?,
+                descricao: r.get(5)?,
+                arquivo: r.get(6)?,
+                tamanho: r.get::<_, i64>(7)? as u64,
+                criado_em: r.get(8)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    Ok(v)
+}
+
+pub fn aplicativo(conn: &Connection, sha: &str) -> Result<Option<Aplicativo>> {
+    Ok(aplicativos(conn, None)?.into_iter().find(|a| a.sha256 == sha))
+}
+
+/// Remove o aplicativo; o arquivo sai junto se nenhum pacote o usa.
+/// Devolve se o arquivo guardado também pode ser apagado.
+pub fn remover_aplicativo(conn: &Connection, sha: &str) -> Result<Option<bool>> {
+    if conn.execute("DELETE FROM aplicativo WHERE sha256=?1", [sha])? == 0 {
+        return Ok(None);
+    }
+    let usado = conn
+        .query_row("SELECT 1 FROM arquivo WHERE sha256=?1", [sha], |_| Ok(()))
+        .optional()?
+        .is_some();
+    if !usado {
+        remover_blob(conn, sha)?;
+    }
+    Ok(Some(!usado))
+}
+
+/// Nome da marca como aparece nos drivers (o mais comum), se já houver algum.
+pub fn nome_fabricante(conn: &Connection, canon: &str) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT fabricante FROM (
+                SELECT fabricante, count(*) c FROM modelo WHERE fabricante_canon=?1 GROUP BY 1
+                UNION ALL SELECT fabricante, 0 FROM aplicativo WHERE fabricante_canon=?1
+             ) GROUP BY fabricante ORDER BY sum(c) DESC, fabricante LIMIT 1",
+            [canon],
+            |r| r.get(0),
+        )
+        .optional()?)
 }
 
 // ------------------------------------------------------------------ fila de ingestão

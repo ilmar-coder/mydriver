@@ -4,7 +4,7 @@
 //! Envio, fila e remoção exigem o token de admin.
 //! O token vai em `Authorization: Bearer <token>` ou `?token=` (links do navegador).
 
-use crate::{busca, db, fila, Ambiente};
+use crate::{aplicativos, busca, db, fila, Ambiente};
 use axum::{
     body::Body,
     extract::{DefaultBodyLimit, Path as CaminhoUrl, Query, Request, State},
@@ -128,6 +128,8 @@ pub fn rotas(estado: Arc<Estado>) -> Router {
         .route("/api/v1/pacotes/{id}/zip", get(pacote_zip))
         .route("/api/v1/arquivos/{sha}", get(arquivo))
         .route("/api/v1/nao-encontrado", post(registrar_nao_encontrado))
+        .route("/api/v1/aplicativos", get(listar_aplicativos))
+        .route("/api/v1/aplicativos/{sha}/baixar", get(baixar_aplicativo))
         .route_layer(middleware::from_fn_with_state(estado.clone(), exigir_tecnico));
 
     let admin = Router::new()
@@ -136,6 +138,8 @@ pub fn rotas(estado: Arc<Estado>) -> Router {
         .route("/api/v1/pacotes/{id}", delete(remover_pacote))
         .route("/api/v1/envio/{lote}", post(envio_arquivo))
         .route("/api/v1/envio/{lote}/concluir", post(envio_concluir))
+        .route("/api/v1/envio/{lote}/aplicativo", post(envio_aplicativo))
+        .route("/api/v1/aplicativos/{sha}", delete(remover_aplicativo))
         .layer(DefaultBodyLimit::disable())
         .route_layer(middleware::from_fn_with_state(estado.clone(), exigir_admin));
 
@@ -425,4 +429,126 @@ async fn envio_concluir(
     let conn = e.conn.lock().unwrap();
     let id = db::enfileirar(&conn, &destino.display().to_string())?;
     Ok(Json(serde_json::json!({ "ingestao": id, "pasta": destino.display().to_string() })))
+}
+
+// ------------------------------------------------------------------ aplicativos
+
+#[derive(Deserialize)]
+struct ConsultaAplicativos {
+    fabricante: Option<String>,
+}
+
+async fn listar_aplicativos(
+    State(e): State<Arc<Estado>>,
+    Query(c): Query<ConsultaAplicativos>,
+) -> R<Json<Vec<mydriver_comum::Aplicativo>>> {
+    let canon = c
+        .fabricante
+        .as_deref()
+        .map(mydriver_comum::normalizar_fabricante)
+        .filter(|f| !f.is_empty());
+    let conn = e.conn.lock().unwrap();
+    Ok(Json(db::aplicativos(&conn, canon.as_deref())?))
+}
+
+async fn baixar_aplicativo(
+    State(e): State<Arc<Estado>>,
+    CaminhoUrl(sha): CaminhoUrl<String>,
+    req: Request,
+) -> R<Response> {
+    if !id_valido(&sha) {
+        return Err(invalido("sha256 inválido"));
+    }
+    let sha = sha.to_ascii_lowercase();
+    let a = {
+        let conn = e.conn.lock().unwrap();
+        db::aplicativo(&conn, &sha)?
+    };
+    let a = a.ok_or_else(|| nao_achado("aplicativo não encontrado"))?;
+    let p = e.amb.dirs.blob(&sha);
+    if !p.exists() {
+        return Err(nao_achado("arquivo do aplicativo sumiu do servidor"));
+    }
+    Ok(servir_arquivo(p, req, "application/octet-stream", Some(nome_seguro(&a.arquivo))).await)
+}
+
+#[derive(Deserialize)]
+struct FormAplicativo {
+    fabricante: Option<String>,
+    nome: Option<String>,
+    versao: Option<String>,
+    descricao: Option<String>,
+}
+
+/// Fecha o lote como aplicativo(s) da marca, em vez de mandar para a fila de drivers.
+async fn envio_aplicativo(
+    State(e): State<Arc<Estado>>,
+    CaminhoUrl(lote): CaminhoUrl<String>,
+    Query(c): Query<FormAplicativo>,
+) -> R<Json<Vec<mydriver_comum::Aplicativo>>> {
+    if !lote_valido(&lote) {
+        return Err(invalido("lote inválido"));
+    }
+    let dir_lote = e.amb.dirs.entrada.join(format!(".lote-{lote}"));
+    if !dir_lote.is_dir() {
+        return Err(nao_achado("lote não encontrado"));
+    }
+    let arquivos: Vec<PathBuf> = walkdir::WalkDir::new(&dir_lote)
+        .into_iter()
+        .filter_map(|x| x.ok())
+        .filter(|x| x.file_type().is_file() && !x.file_name().to_string_lossy().starts_with('.'))
+        .map(|x| x.into_path())
+        .collect();
+    if arquivos.is_empty() {
+        let _ = std::fs::remove_dir_all(&dir_lote);
+        return Err(invalido("nenhum arquivo recebido"));
+    }
+    // Nome e versão só valem quando vem um arquivo só.
+    let um = arquivos.len() == 1;
+    let form = aplicativos::Formulario {
+        fabricante: c.fabricante,
+        nome: if um { c.nome } else { None },
+        versao: if um { c.versao } else { None },
+        descricao: c.descricao,
+    };
+    let e2 = e.clone();
+    let r = tokio::task::spawn_blocking(move || -> Result<Vec<mydriver_comum::Aplicativo>, ErroApi> {
+        let conn = e2.conn.lock().unwrap();
+        let mut feitos = vec![];
+        let mut erro = None;
+        for a in &arquivos {
+            match aplicativos::registrar(&e2.amb, &conn, a, &form) {
+                Ok(x) => {
+                    tracing::info!("aplicativo {} ({}) guardado: {}", x.nome, x.fabricante, x.arquivo);
+                    feitos.push(x)
+                }
+                Err(err) => erro = Some(format!("{err:#}")),
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir_lote);
+        match erro {
+            Some(m) if feitos.is_empty() => Err(invalido(&m)),
+            _ => Ok(feitos),
+        }
+    })
+    .await
+    .map_err(anyhow::Error::from)??;
+    Ok(Json(r))
+}
+
+async fn remover_aplicativo(State(e): State<Arc<Estado>>, CaminhoUrl(sha): CaminhoUrl<String>) -> R<StatusCode> {
+    if !id_valido(&sha) {
+        return Err(invalido("sha256 inválido"));
+    }
+    let sha = sha.to_ascii_lowercase();
+    let conn = e.conn.lock().unwrap();
+    match db::remover_aplicativo(&conn, &sha)? {
+        Some(apagar) => {
+            if apagar {
+                let _ = std::fs::remove_file(e.amb.dirs.blob(&sha));
+            }
+            Ok(StatusCode::NO_CONTENT)
+        }
+        None => Err(nao_achado("aplicativo não encontrado")),
+    }
 }

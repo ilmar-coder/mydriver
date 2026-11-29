@@ -1,6 +1,6 @@
 //! Conversa com o servidor MyDriver e baixa pacotes conferindo cada arquivo.
 
-use mydriver_comum::{id_pacote, ManifestoPacote, PedidoBusca, RespostaBusca};
+use mydriver_comum::{id_pacote, Aplicativo, ManifestoPacote, PedidoBusca, RespostaBusca};
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
 use std::io::{Read, Write};
@@ -199,4 +199,67 @@ pub fn baixar_pacote(
     }
     progresso(format!("Pacote conferido: {} arquivos, SHA-256 ok", m.arquivos.len()));
     Ok(destino)
+}
+
+/// Aplicativos guardados para a marca (utilitários, configuração de rede...).
+pub fn aplicativos(cfg: &Config, fabricante: &str) -> Result<Vec<Aplicativo>, String> {
+    let mut r = agente()
+        .get(format!("{}/api/v1/aplicativos", cfg.base()))
+        .query("fabricante", fabricante)
+        .header("Authorization", format!("Bearer {}", cfg.token))
+        .call()
+        .map_err(erro)?;
+    r.body_mut().read_json().map_err(|e| e.to_string())
+}
+
+/// Baixa o instalador para `aplicativos/<sha>/<arquivo>`, conferindo o SHA-256.
+pub fn baixar_aplicativo(cfg: &Config, a: &Aplicativo, progresso: &mut dyn FnMut(String)) -> Result<PathBuf, String> {
+    let nome: String = a
+        .arquivo
+        .chars()
+        .map(|c| if c.is_alphanumeric() || " ._-()".contains(c) { c } else { '_' })
+        .collect();
+    let nome = nome.trim_start_matches('.').to_string();
+    let nome = if nome.is_empty() { format!("{}.exe", &a.sha256[..12]) } else { nome };
+    let destino = pasta_dados().join("aplicativos").join(&a.sha256);
+    std::fs::create_dir_all(&destino).map_err(|e| e.to_string())?;
+    let alvo = destino.join(&nome);
+    if sha256_arquivo(&alvo).as_deref() == Some(a.sha256.as_str()) {
+        progresso(format!("{nome} já estava baixado (SHA-256 ok)"));
+        return Ok(alvo);
+    }
+    progresso(format!("Baixando {nome} ({} MB)...", a.tamanho / 1_000_000));
+    let mut r = agente()
+        .get(format!("{}/api/v1/aplicativos/{}/baixar", cfg.base(), a.sha256))
+        .header("Authorization", format!("Bearer {}", cfg.token))
+        .call()
+        .map_err(erro)?;
+    let mut leitor = r.body_mut().with_config().limit(8 << 30).reader();
+    let tmp = alvo.with_extension("parcial");
+    let mut f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
+    let mut h = sha2::Sha256::new();
+    let mut buf = vec![0u8; 256 << 10];
+    let mut feito = 0u64;
+    let mut aviso = 0u64;
+    loop {
+        let n = leitor.read(&mut buf).map_err(|e| format!("download interrompido: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+        f.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+        feito += n as u64;
+        if feito - aviso >= 20_000_000 {
+            aviso = feito;
+            progresso(format!("{} de {} MB", feito / 1_000_000, a.tamanho / 1_000_000));
+        }
+    }
+    drop(f);
+    if hex::encode(h.finalize()) != a.sha256 {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("{nome} chegou corrompido (SHA-256 não confere)"));
+    }
+    std::fs::rename(&tmp, &alvo).map_err(|e| e.to_string())?;
+    progresso(format!("{nome} conferido (SHA-256 ok)"));
+    Ok(alvo)
 }
