@@ -185,7 +185,12 @@ fn main() -> Result<()> {
             let _ = std::fs::remove_dir_all(&amb.dirs.cache);
             std::fs::create_dir_all(&amb.dirs.trabalho)?;
             std::fs::create_dir_all(&amb.dirs.cache)?;
-            println!("{} arquivos sem uso removidos ({} MB). Cache e trabalho limpos.", orfaos.len(), bytes / 1_000_000);
+            let lotes = fila::limpar_lotes_abandonados(&amb.dirs.entrada, fila::LOTE_ABANDONADO);
+            println!(
+                "{} arquivos sem uso removidos ({} MB), {lotes} envio(s) abandonado(s) apagado(s). Cache e trabalho limpos.",
+                orfaos.len(),
+                bytes / 1_000_000
+            );
         }
         Cmd::Atualizar { verificar } => atualizar(*verificar)?,
     }

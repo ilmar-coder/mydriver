@@ -127,6 +127,27 @@ fn retrato(p: &Path) -> (u64, SystemTime) {
     (total, recente)
 }
 
+/// Envios pelo painel que ficaram pela metade (navegador fechado, queda de
+/// rede): `entrada/.lote-*` parados há mais de `idade`. Só mexe em `.lote-*`;
+/// cópias manuais como `.Acervo` nunca são apagadas.
+pub fn limpar_lotes_abandonados(entrada: &Path, idade: Duration) -> usize {
+    let mut n = 0;
+    for e in std::fs::read_dir(entrada).into_iter().flatten().flatten() {
+        if !e.file_name().to_string_lossy().starts_with(".lote-") {
+            continue;
+        }
+        let p = e.path();
+        let parado = SystemTime::now().duration_since(retrato(&p).1).unwrap_or_default();
+        if parado >= idade && std::fs::remove_dir_all(&p).is_ok() {
+            tracing::info!("entrada: envio abandonado removido ({})", p.display());
+            n += 1;
+        }
+    }
+    n
+}
+
+pub const LOTE_ABANDONADO: Duration = Duration::from_secs(24 * 3600);
+
 /// Um item da entrada só entra na fila depois de ficar parado (sem crescer)
 /// por um tempo, para não pegar cópia pela metade.
 fn vigia(amb: Arc<Ambiente>) {
@@ -140,7 +161,12 @@ fn vigia(amb: Arc<Ambiente>) {
     let mut vistos: HashMap<PathBuf, ((u64, SystemTime), Instant)> = HashMap::new();
     // o que já foi enfileirado, para não repetir se não puder ser movido
     let mut enfileirados: std::collections::HashSet<(PathBuf, (u64, SystemTime))> = Default::default();
+    let mut ultima_limpeza: Option<Instant> = None;
     loop {
+        if ultima_limpeza.map_or(true, |t| t.elapsed() >= Duration::from_secs(3600)) {
+            limpar_lotes_abandonados(&amb.dirs.entrada, LOTE_ABANDONADO);
+            ultima_limpeza = Some(Instant::now());
+        }
         if let Ok(rd) = std::fs::read_dir(&amb.dirs.entrada) {
             let mut presentes = Vec::new();
             for e in rd.flatten() {
@@ -174,5 +200,26 @@ fn vigia(amb: Arc<Ambiente>) {
             enfileirados.retain(|(p, _)| presentes.contains(p));
         }
         std::thread::sleep(Duration::from_secs(10));
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn apaga_so_lotes_parados() {
+        let d = tempfile::tempdir().unwrap();
+        for n in [".lote-velho", ".Acervo", "Drivers"] {
+            std::fs::create_dir_all(d.path().join(n)).unwrap();
+            std::fs::write(d.path().join(n).join("a.bin"), b"x").unwrap();
+        }
+        // idade zero: tudo está "parado"; só o .lote-* pode sair
+        assert_eq!(limpar_lotes_abandonados(d.path(), Duration::ZERO), 1);
+        assert!(!d.path().join(".lote-velho").exists());
+        assert!(d.path().join(".Acervo").exists() && d.path().join("Drivers").exists());
+        // recente: fica
+        std::fs::create_dir_all(d.path().join(".lote-novo")).unwrap();
+        assert_eq!(limpar_lotes_abandonados(d.path(), LOTE_ABANDONADO), 0);
     }
 }

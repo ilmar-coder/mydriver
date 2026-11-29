@@ -5,6 +5,9 @@ Anote as mudanças em **Não lançado**; o `scripts/nova-versao.sh` transforma e
 
 ## [Não lançado]
 
+### Corrigido
+- Envios pelo painel que ficaram pela metade (navegador fechado, queda de rede) são apagados sozinhos depois de 24 horas parados. `mydriver-servidor limpar` também os remove.
+
 ## [0.1.3] - 2026-11-29
 
 ### Corrigido
