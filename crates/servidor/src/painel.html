@@ -43,6 +43,10 @@ progress{width:100%}a{color:var(--ac)}
       <input type="file" id="arqs" multiple hidden onchange="enviar(this.files)">
       <input type="password" id="senha-envio" placeholder="Senha do arquivo (só se tiver)" autocomplete="off" style="max-width:240px">
     </div>
+    <div class="row" style="margin-top:8px">
+      <label class="mut"><input type="checkbox" id="como-app"> Guardar também o instalador em Aplicativos (para configurar Wi‑Fi/rede no cliente)</label>
+      <input type="text" id="como-app-fab" list="lista-fabs" placeholder="Marca (se o .exe não disser)" style="max-width:220px">
+    </div>
     <div class="row" style="margin-top:8px"><span id="envio" class="mut"></span><button class="sec mini" id="cancelar-envio" hidden onclick="cancelarEnvio()">Cancelar envio</button></div>
     <progress id="prog" value="0" max="1" hidden></progress>
   </section>
@@ -233,9 +237,13 @@ async function enviar(files){
     const lote = await subirLote(files, st, pr);
     const nome = raiz || (files.length === 1 ? files[0].name : 'envio-' + lote);
     const senha = document.getElementById('senha-envio').value;
-    const r = await api(`api/v1/envio/${lote}/concluir?nome=${encodeURIComponent(nome)}`, { method:'POST', headers: senha ? {'x-senha': senha} : {} });
+    const comoApp = document.getElementById('como-app').checked ? `&aplicativo=1&fabricante=${encodeURIComponent(document.getElementById('como-app-fab').value.trim())}` : '';
+    if (comoApp) st.textContent = 'Guardando o instalador em Aplicativos…';
+    const r = await api(`api/v1/envio/${lote}/concluir?nome=${encodeURIComponent(nome)}${comoApp}`, { method:'POST', headers: senha ? {'x-senha': senha} : {} });
     document.getElementById('senha-envio').value = '';
-    st.innerHTML = `<span class="ok">Enviado. Processamento #${r.ingestao} na fila.</span>`; fila();
+    const ap = r.aplicativo;
+    const extra = !ap ? '' : ap.aviso ? ` <span class="erro">${esc(ap.aviso)}</span>` : ` Instalador guardado em Aplicativos: ${esc(ap.nome)} (${esc(ap.fabricante)}).`;
+    st.innerHTML = `<span class="ok">Enviado. Processamento #${r.ingestao} na fila.</span>${extra}`; fila(); if (ap && !ap.aviso) aplicativos();
   } catch(e) { st.innerHTML = `<span class="erro">Falhou: ${esc(e.message)}</span>` }
   pr.hidden = true;
 }

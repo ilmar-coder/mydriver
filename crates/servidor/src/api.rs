@@ -359,6 +359,10 @@ struct ConsultaEnvio {
     inicio: Option<u64>,
     /// Envio em pedaços: `1` no último pedaço.
     ultimo: Option<u8>,
+    /// `1`: guardar também o instalador inteiro como aplicativo da marca.
+    aplicativo: Option<u8>,
+    /// Marca do aplicativo (se o .exe não disser).
+    fabricante: Option<String>,
 }
 
 /// Recebe um arquivo (corpo bruto) dentro do lote `entrada/.lote-<lote>/`.
@@ -436,13 +440,58 @@ async fn envio_concluir(
     if !dir_lote.is_dir() {
         return Err(nao_achado("lote não encontrado"));
     }
+    // Instalador completo do fabricante (driver + configuração de Wi-Fi/rede):
+    // uma cópia fica em Aplicativos, o original segue para a fila de drivers.
+    let mut aplicativo = serde_json::Value::Null;
+    if c.aplicativo == Some(1) {
+        let e2 = e.clone();
+        let dir = dir_lote.clone();
+        let fab = c.fabricante.clone();
+        aplicativo = tokio::task::spawn_blocking(move || guardar_instalador(&e2, &dir, fab))
+            .await
+            .map_err(anyhow::Error::from)?;
+    }
     let nome = nome_seguro(c.nome.as_deref().unwrap_or(&lote));
     let nome = if nome.is_empty() || nome.starts_with('.') { lote.clone() } else { nome };
     let destino = fila::nome_livre(&e.amb.dirs.entrada, &nome);
     std::fs::rename(&dir_lote, &destino).map_err(anyhow::Error::from)?;
     let conn = e.conn.lock().unwrap();
     let id = db::enfileirar_com_senha(&conn, &destino.display().to_string(), senha_do_pedido(&h).as_deref())?;
-    Ok(Json(serde_json::json!({ "ingestao": id, "pasta": destino.display().to_string() })))
+    Ok(Json(serde_json::json!({ "ingestao": id, "pasta": destino.display().to_string(), "aplicativo": aplicativo })))
+}
+
+/// Copia o único arquivo do lote para Aplicativos. Devolve o aplicativo
+/// guardado ou `{"aviso": ...}` (o driver segue para a fila de qualquer jeito).
+fn guardar_instalador(e: &Estado, dir_lote: &Path, fabricante: Option<String>) -> serde_json::Value {
+    let aviso = |m: String| serde_json::json!({ "aviso": m });
+    let arquivos: Vec<PathBuf> = walkdir::WalkDir::new(dir_lote)
+        .into_iter()
+        .filter_map(|x| x.ok())
+        .filter(|x| x.file_type().is_file() && !x.file_name().to_string_lossy().starts_with('.'))
+        .map(|x| x.into_path())
+        .collect();
+    let [arq] = arquivos.as_slice() else {
+        return aviso("guardar como aplicativo só vale para envio de um arquivo (o instalador)".into());
+    };
+    let nome = arq.file_name().unwrap_or_default().to_owned();
+    let tmp_dir = e.amb.dirs.trabalho.join(format!("app-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&tmp_dir);
+    let copia = tmp_dir.join(&nome);
+    let r = (|| -> anyhow::Result<mydriver_comum::Aplicativo> {
+        std::fs::copy(arq, &copia)?;
+        let form = aplicativos::Formulario {
+            fabricante,
+            descricao: Some("Instalador completo do fabricante (driver e configuração de Wi-Fi/rede)".into()),
+            ..Default::default()
+        };
+        let conn = e.conn.lock().unwrap();
+        aplicativos::registrar(&e.amb, &conn, &copia, &form)
+    })();
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    match r {
+        Ok(a) => serde_json::to_value(a).unwrap_or_default(),
+        Err(err) => aviso(format!("não guardei como aplicativo: {err:#}")),
+    }
 }
 
 /// Devolve à fila o original de uma ingestão que falhou (guardado em falhas/),

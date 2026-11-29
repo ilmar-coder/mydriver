@@ -3,6 +3,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod cliente;
+mod consulta_ip;
 mod detectar;
 mod instalar;
 
@@ -22,6 +23,7 @@ enum Msg {
     Versao(Result<Option<atualizacao::Release>, String>),
     Atualizado(Result<std::path::PathBuf, String>),
     Aplicativos(String, Result<Vec<Aplicativo>, String>),
+    ConsultaIp(Result<Impressora, String>),
 }
 
 /// Aplicativos da marca da última busca.
@@ -55,6 +57,12 @@ struct App {
     atualizando: bool,
     erro_atualizacao: Option<String>,
     apps: Option<Apps>,
+    /// Campo "IP da impressora" (impressoras de rede/Wi-Fi que não se anunciam).
+    ip_texto: String,
+    consultando_ip: bool,
+    aviso_ip: Option<Result<String, String>>,
+    /// IP para a busca por modelo digitado (quando a impressora não disse o modelo).
+    ip_manual: Option<String>,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
 }
@@ -84,6 +92,10 @@ impl App {
             atualizando: false,
             erro_atualizacao: None,
             apps: None,
+            ip_texto: String::new(),
+            consultando_ip: false,
+            aviso_ip: None,
+            ip_manual: None,
             tx,
             rx,
         };
@@ -238,6 +250,30 @@ impl App {
                         }
                     }
                 }
+                Msg::ConsultaIp(r) => {
+                    self.consultando_ip = false;
+                    match r {
+                        Ok(imp) => {
+                            let ip = imp.ip.clone();
+                            self.impressoras.retain(|i| i.ip != ip);
+                            if imp.modelo.is_some() {
+                                self.aviso_ip = Some(Ok(format!("{} encontrada em {}", imp.nome, ip.as_deref().unwrap_or(""))));
+                                self.ip_manual = None;
+                                let pedido = imp.pedido(detectar::arch_local());
+                                let (titulo, ipb) = (imp.nome.clone(), imp.ip.clone());
+                                self.impressoras.insert(0, imp);
+                                self.buscar(titulo, pedido, ipb);
+                            } else {
+                                self.aviso_ip = Some(Err(format!(
+                                    "A impressora em {} respondeu, mas não disse o modelo. Digite o modelo abaixo: a instalação usa esse IP.",
+                                    ip.as_deref().unwrap_or("")
+                                )));
+                                self.ip_manual = ip;
+                            }
+                        }
+                        Err(e) => self.aviso_ip = Some(Err(e)),
+                    }
+                }
                 Msg::Teste(r) => self.teste_config = Some(r),
                 Msg::Versao(r) => match r {
                     Ok(v) => self.nova_versao = v,
@@ -389,6 +425,35 @@ impl App {
             ui.label(RichText::new(a).small().color(Color32::from_rgb(200, 150, 40)));
         }
         ui.separator();
+        ui.label("Impressora de rede ou Wi‑Fi que não apareceu? Digite o IP:");
+        ui.horizontal(|ui| {
+            let r = ui.add(egui::TextEdit::singleline(&mut self.ip_texto).hint_text("ex.: 192.168.0.50").desired_width(150.0));
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let txt = if self.consultando_ip { "Consultando..." } else { "Consultar" };
+            if (ui.add_enabled(!self.consultando_ip, egui::Button::new(txt)).clicked() || enter) && !self.ip_texto.trim().is_empty() {
+                self.consultando_ip = true;
+                self.aviso_ip = None;
+                let t = self.tx.clone();
+                let ip = self.ip_texto.clone();
+                std::thread::spawn(move || {
+                    let _ = t.send(Msg::ConsultaIp(consulta_ip::consultar(&ip)));
+                });
+            }
+        });
+        match &self.aviso_ip {
+            Some(Ok(s)) => {
+                ui.label(RichText::new(s).small().color(Color32::from_rgb(60, 170, 90)));
+            }
+            Some(Err(e)) => {
+                ui.label(RichText::new(e).small().color(Color32::from_rgb(200, 150, 40)));
+            }
+            None => {}
+        }
+        ui.label(
+            RichText::new("A impressora precisa já estar no Wi‑Fi. Para colocá-la na rede pela 1ª vez, use o instalador da marca em Aplicativos.")
+                .small(),
+        );
+        ui.separator();
         ui.label("Ou digite o modelo:");
         ui.horizontal(|ui| {
             let r = ui.text_edit_singleline(&mut self.modelo_manual);
@@ -401,9 +466,17 @@ impl App {
                     limite: Some(15),
                     ..Default::default()
                 };
-                buscar = Some((m, pedido, None));
+                buscar = Some((m, pedido, self.ip_manual.clone()));
             }
         });
+        if let Some(ip) = self.ip_manual.clone() {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("A instalação vai usar o IP {ip}")).small());
+                if ui.small_button("não usar").clicked() {
+                    self.ip_manual = None;
+                }
+            });
+        }
         ui.separator();
         if cfg!(windows) {
             if ui.button("Reparar spooler (fila travada)").clicked() {
