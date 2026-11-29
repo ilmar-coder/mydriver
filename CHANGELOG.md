@@ -5,6 +5,8 @@ Anote as mudanças em **Não lançado**; o `scripts/nova-versao.sh` transforma e
 
 ## [Não lançado]
 
+## [0.1.6] - 2026-11-29
+
 ### Corrigido
 - Autoextraíveis do WinZip (e outros que o 7-Zip enxerga como programa com um compactado dentro) agora são abertos. Testado com o driver Epson L4260.
 - Drivers que guardam os arquivos dentro de `.CAB` declarados no `[SourceDisksNames]` (padrão Epson) ficam completos: o pacote leva os `.CAB`.
