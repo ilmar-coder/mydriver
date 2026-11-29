@@ -498,3 +498,41 @@ fn processar_pasta(
     ));
     Ok(())
 }
+
+/// Recalcula a assinatura de cada pacote com os `.cat` já guardados (a melhor
+/// entre eles). Para pacotes indexados antes de uma correção no leitor.
+pub fn reavaliar_assinaturas(amb: &Ambiente, conn: &Connection) -> Result<(usize, usize)> {
+    let mut st = conn.prepare(
+        "SELECT p.id, p.assinatura, a.sha256 FROM pacote p JOIN arquivo a ON a.pacote_id=p.id
+         WHERE lower(a.caminho) LIKE '%.cat' ORDER BY p.id",
+    )?;
+    let linhas: Vec<(String, String, String)> =
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
+    let rank = |a: Assinatura| match a {
+        Assinatura::Whql => 3,
+        Assinatura::Fabricante => 2,
+        Assinatura::Ilegivel => 1,
+        Assinatura::Ausente => 0,
+    };
+    let mut melhor: BTreeMap<String, (String, Assinatura, Option<String>)> = BTreeMap::new();
+    for (id, atual, sha) in linhas {
+        let Ok(bytes) = std::fs::read(amb.dirs.blob(&sha)) else { continue };
+        let (a, quem) = catalogo::analisar(&bytes);
+        let e = melhor.entry(id).or_insert((atual, Assinatura::Ausente, None));
+        if rank(a) > rank(e.1) {
+            e.1 = a;
+            e.2 = quem;
+        }
+    }
+    let mut mudaram = 0;
+    for (id, (atual, a, quem)) in &melhor {
+        if a.como_str() != atual {
+            conn.execute(
+                "UPDATE pacote SET assinatura=?1, assinante=?2 WHERE id=?3",
+                params![a.como_str(), quem, id],
+            )?;
+            mudaram += 1;
+        }
+    }
+    Ok((melhor.len(), mudaram))
+}

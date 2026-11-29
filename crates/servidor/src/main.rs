@@ -58,6 +58,8 @@ enum Cmd {
     Estatisticas,
     /// Mostra quais ferramentas de extração estão instaladas
     Ferramentas,
+    /// Recalcula a assinatura de todos os pacotes a partir dos .cat guardados
+    ReavaliarAssinaturas,
     /// Apaga arquivos que nenhum pacote usa e restos de extração
     Limpar,
     /// Atualiza este programa para a última versão publicada
@@ -159,6 +161,12 @@ fn main() -> Result<()> {
             let amb = ambiente(&cli)?;
             let conn = db::abrir(&amb.dirs.banco)?;
             println!("{}", serde_json::to_string_pretty(&db::estatisticas(&conn)?)?);
+        }
+        Cmd::ReavaliarAssinaturas => {
+            let amb = ambiente(&cli)?;
+            let conn = db::abrir(&amb.dirs.banco)?;
+            let (total, mudaram) = mydriver_servidor::ingerir::reavaliar_assinaturas(&amb, &conn)?;
+            println!("{total} pacote(s) conferido(s), {mudaram} com assinatura corrigida.");
         }
         Cmd::Ferramentas => {
             let f = mydriver_servidor::extrair::Ferramentas::detectar();
