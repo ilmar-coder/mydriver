@@ -5,6 +5,8 @@ Anote as mudanças em **Não lançado**; o `scripts/nova-versao.sh` transforma e
 
 ## [Não lançado]
 
+## [0.2.3] - 2026-11-29
+
 ### Novo
 - App do técnico: campo **IP da impressora** para impressoras de rede/Wi-Fi que não aparecem sozinhas. Ele pergunta o modelo à impressora (IPP e, se não der, SNMP), procura o driver e instala com a porta TCP/IP desse IP. Se ela não disser o modelo, o IP fica valendo para o modelo digitado.
 - Envio de drivers: opção **Guardar também o instalador em Aplicativos**, para o instalador completo da marca (driver e configuração de Wi-Fi) ficar disponível no app sem mandar o arquivo duas vezes.
