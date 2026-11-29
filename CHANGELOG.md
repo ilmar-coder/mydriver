@@ -5,6 +5,8 @@ Anote as mudanças em **Não lançado**; o `scripts/nova-versao.sh` transforma e
 
 ## [Não lançado]
 
+## [0.1.7] - 2026-11-29
+
 ### Novo
 - **Catálogo** no painel: lista dos fabricantes da biblioteca e, ao clicar, os modelos de cada um, com o tipo de Windows (64 bits, 32 bits, ARM), o driver mais novo e quantas versões existem.
 
