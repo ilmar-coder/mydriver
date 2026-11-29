@@ -5,6 +5,8 @@ Anote as mudanças em **Não lançado**; o `scripts/nova-versao.sh` transforma e
 
 ## [Não lançado]
 
+## [0.1.2] - 2026-11-29
+
 ### Novo
 - Acesso fora de casa por `https://download.ilmar.com.br/mydriver` (túnel do Cloudflare que já existe no Pi). No app, um endereço sem `http://` usa HTTPS quando é um domínio e HTTP quando é IP ou rede local.
 - O painel web funciona também dentro de um caminho (`/mydriver/`).
