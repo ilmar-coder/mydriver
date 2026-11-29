@@ -115,7 +115,19 @@ async function enviar(files){
     for (const f of files) {
       const rel = f.webkitRelativePath ? f.webkitRelativePath.split('/').slice(1).join('/') : f.name;
       st.textContent = `Enviando ${rel} (${mb(feito)} de ${mb(total)})…`;
-      await api(`api/v1/envio/${lote}?caminho=${encodeURIComponent(rel)}`, { method:'POST', body:f });
+      // Pedaços de 8 MB: o Cloudflare recusa pedidos acima de 100 MB.
+      // Cada pedaço é tentado até 5 vezes; repetir não duplica nada.
+      const PEDACO = 8 * 1024 * 1024, base = `api/v1/envio/${lote}?caminho=${encodeURIComponent(rel)}`;
+      for (let ini = 0; ini < f.size || ini === 0; ini += PEDACO) {
+        const fim = Math.min(ini + PEDACO, f.size), ultimo = fim >= f.size ? 1 : 0;
+        for (let tent = 1; ; tent++) {
+          try { await api(`${base}&inicio=${ini}&ultimo=${ultimo}`, { method:'POST', body:f.slice(ini, fim) }); break }
+          catch(e) { if (tent >= 5) throw e; st.textContent = `Falha de rede, tentando de novo (${tent}/4)…`; await new Promise(r=>setTimeout(r, 2000*tent)) }
+        }
+        pr.value = feito + fim;
+        st.textContent = `Enviando ${rel} (${mb(feito + fim)} de ${mb(total)})…`;
+        if (ultimo) break;
+      }
       feito += f.size; pr.value = feito;
     }
     const r = await api(`api/v1/envio/${lote}/concluir?nome=${encodeURIComponent(nome)}`, { method:'POST' });

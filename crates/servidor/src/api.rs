@@ -21,7 +21,7 @@ use serde::Deserialize;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 use tower::ServiceExt;
 
 pub struct Estado {
@@ -55,6 +55,11 @@ fn nao_achado(msg: &str) -> ErroApi {
 }
 fn invalido(msg: &str) -> ErroApi {
     ErroApi(StatusCode::BAD_REQUEST, msg.into())
+}
+
+/// Pedaço fora de ordem: o servidor só tem `tem` bytes desse arquivo.
+fn conflito(tem: u64) -> ErroApi {
+    ErroApi(StatusCode::CONFLICT, format!("pedaço fora de ordem: o servidor tem {tem} bytes deste arquivo"))
 }
 
 type R<T> = Result<T, ErroApi>;
@@ -328,6 +333,10 @@ fn relativo_seguro(s: &str) -> Option<PathBuf> {
 struct ConsultaEnvio {
     caminho: Option<String>,
     nome: Option<String>,
+    /// Envio em pedaços: posição deste pedaço no arquivo.
+    inicio: Option<u64>,
+    /// Envio em pedaços: `1` no último pedaço.
+    ultimo: Option<u8>,
 }
 
 /// Recebe um arquivo (corpo bruto) dentro do lote `entrada/.lote-<lote>/`.
@@ -351,7 +360,23 @@ async fn envio_arquivo(
         ".{}.parcial",
         destino.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
     ));
-    let mut f = tokio::fs::File::create(&tmp).await.map_err(anyhow::Error::from)?;
+    // Sem `inicio`: o arquivo inteiro num pedido só. Com `inicio`: um pedaço
+    // (o Cloudflare recusa pedidos acima de 100 MB). Repetir um pedaço é seguro:
+    // o que veio depois de `inicio` é descartado antes de gravar de novo.
+    let mut f = match c.inicio {
+        None | Some(0) => tokio::fs::File::create(&tmp).await.map_err(anyhow::Error::from)?,
+        Some(inicio) => {
+            let f = tokio::fs::OpenOptions::new().write(true).open(&tmp).await.map_err(|_| conflito(0))?;
+            let tem = f.metadata().await.map_err(anyhow::Error::from)?.len();
+            if tem < inicio {
+                return Err(conflito(tem));
+            }
+            f.set_len(inicio).await.map_err(anyhow::Error::from)?;
+            let mut f = f;
+            f.seek(std::io::SeekFrom::Start(inicio)).await.map_err(anyhow::Error::from)?;
+            f
+        }
+    };
     let mut fluxo = corpo.into_data_stream();
     while let Some(pedaco) = fluxo.next().await {
         let pedaco = pedaco.map_err(|e| invalido(&format!("envio interrompido: {e}")))?;
@@ -359,7 +384,9 @@ async fn envio_arquivo(
     }
     f.flush().await.map_err(anyhow::Error::from)?;
     drop(f);
-    tokio::fs::rename(&tmp, &destino).await.map_err(anyhow::Error::from)?;
+    if c.inicio.is_none() || c.ultimo == Some(1) {
+        tokio::fs::rename(&tmp, &destino).await.map_err(anyhow::Error::from)?;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
