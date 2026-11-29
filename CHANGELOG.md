@@ -5,6 +5,8 @@ Anote as mudanças em **Não lançado**; o `scripts/nova-versao.sh` transforma e
 
 ## [Não lançado]
 
+## [0.2.2] - 2026-11-29
+
 ### Novo
 - **Cancelar**: botão "Cancelar envio" durante o upload pelo painel (o que já tinha chegado é apagado) e "Cancelar" na fila, para item esperando ou em processamento (as ferramentas de extração param na hora e o arquivo enviado é apagado).
 
