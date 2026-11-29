@@ -5,6 +5,8 @@ Anote as mudanças em **Não lançado**; o `scripts/nova-versao.sh` transforma e
 
 ## [Não lançado]
 
+## [0.1.3] - 2026-11-29
+
 ### Corrigido
 - O painel envia arquivos grandes em pedaços de 8 MB, com nova tentativa automática: pelo Cloudflare (download.ilmar.com.br/mydriver) não há mais o limite de 100 MB por arquivo.
 
