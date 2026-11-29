@@ -351,22 +351,32 @@ fn processar_pasta(
         return Ok(());
     }
 
-    // 4. assinatura
+    // 4. assinatura: a melhor entre os catálogos do pacote (WHQL > fabricante),
+    // para o resultado não depender da ordem em que os .inf foram lidos.
     let mut assinatura = Assinatura::Ausente;
     let mut assinante = None;
+    let rank = |a: Assinatura| match a {
+        Assinatura::Whql => 3,
+        Assinatura::Fabricante => 2,
+        Assinatura::Ilegivel => 1,
+        Assinatura::Ausente => 0,
+    };
+    let mut lidos = std::collections::HashSet::new();
     for (_, info) in &aceitos {
         for c in &info.catalogos {
-            if let Some((_, abs)) = mapa.get(&c.to_lowercase()) {
+            let c = c.to_lowercase();
+            if !lidos.insert(c.clone()) {
+                continue;
+            }
+            if let Some((_, abs)) = mapa.get(&c) {
                 if abs.metadata().map(|m| m.len()).unwrap_or(0) < 64_000_000 {
                     let (a, quem) = catalogo::analisar(&std::fs::read(abs)?);
-                    assinatura = a;
-                    assinante = quem;
-                    break;
+                    if rank(a) > rank(assinatura) {
+                        assinatura = a;
+                        assinante = quem;
+                    }
                 }
             }
-        }
-        if assinatura != Assinatura::Ausente {
-            break;
         }
     }
 
@@ -431,7 +441,7 @@ fn processar_pasta(
             params![a.sha256, a.tamanho as i64],
         )?;
     }
-    let mut modelos = 0u64;
+    let mut nomes = std::collections::HashSet::new();
     for (nome_inf, info) in &aceitos {
         tx.execute(
             "INSERT INTO inf(pacote_id, caminho, classe, provedor, versao, data) VALUES (?1,?2,?3,?4,?5,?6)",
@@ -455,7 +465,9 @@ fn processar_pasta(
                 ],
             )?;
             let mid = tx.last_insert_rowid();
-            modelos += 1;
+            // o mesmo modelo aparece por arquitetura/versão do Windows e em
+            // vários .inf do pacote: conta uma vez só
+            nomes.insert(nome_compacto(&m.nome));
             let ids = m.hardware_ids.iter().map(|v| (v, 0)).chain(m.compatible_ids.iter().map(|v| (v, 1)));
             for (v, tipo) in ids {
                 let chave = chave_hwid(v);
@@ -470,6 +482,7 @@ fn processar_pasta(
     tx.commit()?;
 
     rel.pacotes_novos += 1;
+    let modelos = nomes.len() as u64;
     rel.modelos_novos += modelos;
     rel.arquivos_novos += novos_blobs.len() as u64;
     rel.bytes_novos += novos_blobs.iter().map(|(_, t)| t).sum::<u64>();

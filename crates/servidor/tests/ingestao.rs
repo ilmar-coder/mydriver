@@ -87,7 +87,20 @@ fn ingere_busca_e_deduplica() {
     })
     .unwrap();
     assert_eq!(rel.pacotes_novos, 1, "{log:#?}\n{rel:#?}");
-    assert_eq!(rel.modelos_novos, 3);
+    // L3150 (amd64 e x86) + L3110: dois modelos distintos
+    assert_eq!(rel.modelos_novos, 2);
+
+    // busca por texto: uma linha por modelo, arquiteturas juntas
+    let t = db::buscar_texto(&conn, "L3150", 50).unwrap();
+    assert_eq!(t.len(), 1, "{t:#?}");
+    assert_eq!(t[0].arch, "amd64, x86");
+    // catálogo: um fabricante, dois modelos
+    let f = db::catalogo_fabricantes(&conn).unwrap();
+    assert_eq!(f.len(), 1);
+    assert_eq!(f[0].modelos, 2);
+    assert_eq!(f[0].fabricante, "EPSON");
+    let m = db::catalogo_modelos(&conn, &f[0].chave).unwrap();
+    assert_eq!(m.iter().map(|x| x.modelo.as_str()).collect::<Vec<_>>(), ["EPSON L3110 Series", "EPSON L3150 Series"]);
     assert_eq!(rel.compactados_abertos, 2);
     assert_eq!(rel.pacotes_incompletos, 0, "{rel:#?}");
 

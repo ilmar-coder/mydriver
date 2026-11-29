@@ -123,6 +123,7 @@ pub fn rotas(estado: Arc<Estado>) -> Router {
         .route("/api/v1/estatisticas", get(estatisticas))
         .route("/api/v1/buscar", post(buscar))
         .route("/api/v1/modelos", get(modelos))
+        .route("/api/v1/catalogo", get(catalogo))
         .route("/api/v1/pacotes/{id}", get(pacote))
         .route("/api/v1/pacotes/{id}/zip", get(pacote_zip))
         .route("/api/v1/arquivos/{sha}", get(arquivo))
@@ -174,6 +175,20 @@ struct ConsultaTexto {
 async fn modelos(State(e): State<Arc<Estado>>, Query(c): Query<ConsultaTexto>) -> R<Json<Vec<db::ResultadoTexto>>> {
     let conn = e.conn.lock().unwrap();
     Ok(Json(db::buscar_texto(&conn, &c.q, c.limite.unwrap_or(100))?))
+}
+
+#[derive(Deserialize)]
+struct ConsultaCatalogo {
+    fabricante: Option<String>,
+}
+
+/// Sem `fabricante`: a lista de fabricantes. Com: os modelos daquele fabricante.
+async fn catalogo(State(e): State<Arc<Estado>>, Query(c): Query<ConsultaCatalogo>) -> R<Response> {
+    let conn = e.conn.lock().unwrap();
+    Ok(match c.fabricante.as_deref().map(str::trim).filter(|f| !f.is_empty()) {
+        Some(f) => Json(db::catalogo_modelos(&conn, f)?).into_response(),
+        None => Json(db::catalogo_fabricantes(&conn)?).into_response(),
+    })
 }
 
 fn id_valido(id: &str) -> bool {

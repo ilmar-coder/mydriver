@@ -283,9 +283,11 @@ pub struct ResultadoTexto {
 }
 
 /// Busca simples por nome (painel web).
+/// Busca por texto: uma linha por modelo em cada pacote, com as
+/// arquiteturas juntas ("amd64, arm64"), em vez de uma por entrada do .inf.
 pub fn buscar_texto(conn: &Connection, q: &str, limite: usize) -> Result<Vec<ResultadoTexto>> {
     let mut sql = String::from(
-        "SELECT m.pacote_id, m.nome, m.fabricante, m.arch, p.versao, p.data, p.assinatura
+        "SELECT m.pacote_id, min(m.nome), min(m.fabricante), group_concat(DISTINCT m.arch), p.versao, p.data, p.assinatura
          FROM modelo m JOIN pacote p ON p.id=m.pacote_id WHERE 1=1",
     );
     let termos: Vec<String> = q
@@ -301,7 +303,10 @@ pub fn buscar_texto(conn: &Connection, q: &str, limite: usize) -> Result<Vec<Res
             " AND (lower(m.nome) LIKE ?{i} OR m.nome_norm LIKE ?{i} OR m.fabricante_canon LIKE ?{i})"
         ));
     }
-    sql.push_str(&format!(" ORDER BY m.nome, p.data DESC LIMIT {}", limite.min(500)));
+    sql.push_str(&format!(
+        " GROUP BY m.pacote_id, m.nome_norm ORDER BY min(m.nome), p.data DESC LIMIT {}",
+        limite.min(500)
+    ));
     let mut st = conn.prepare(&sql)?;
     let v = st
         .query_map(rusqlite::params_from_iter(params.iter()), |r| {
@@ -309,10 +314,84 @@ pub fn buscar_texto(conn: &Connection, q: &str, limite: usize) -> Result<Vec<Res
                 pacote_id: r.get(0)?,
                 modelo: r.get(1)?,
                 fabricante: r.get(2)?,
-                arch: r.get(3)?,
+                arch: ordenar_archs(&r.get::<_, String>(3)?),
                 versao: r.get(4)?,
                 data: r.get(5)?,
                 assinatura: r.get(6)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    Ok(v)
+}
+
+fn ordenar_archs(s: &str) -> String {
+    let mut v: Vec<&str> = s.split(',').map(str::trim).filter(|a| !a.is_empty()).collect();
+    let ordem = |a: &str| ["amd64", "x86", "arm64", "ia64"].iter().position(|x| *x == a).unwrap_or(9);
+    v.sort_by_key(|a| ordem(a));
+    v.dedup();
+    v.join(", ")
+}
+
+// ------------------------------------------------------------------ catálogo
+
+#[derive(Debug, Serialize)]
+pub struct FabricanteCatalogo {
+    /// Chave para pedir os modelos (`?fabricante=`).
+    pub chave: String,
+    /// Nome como aparece nos drivers (o mais comum).
+    pub fabricante: String,
+    pub modelos: i64,
+    pub pacotes: i64,
+}
+
+/// Fabricantes da biblioteca, com quantos modelos distintos cada um tem.
+pub fn catalogo_fabricantes(conn: &Connection) -> Result<Vec<FabricanteCatalogo>> {
+    let mut st = conn.prepare(
+        "SELECT m.fabricante_canon,
+                (SELECT x.fabricante FROM modelo x WHERE x.fabricante_canon=m.fabricante_canon
+                 GROUP BY x.fabricante ORDER BY count(*) DESC, x.fabricante LIMIT 1),
+                count(DISTINCT m.nome_norm), count(DISTINCT m.pacote_id)
+         FROM modelo m GROUP BY 1 ORDER BY 2 COLLATE NOCASE",
+    )?;
+    let v = st
+        .query_map([], |r| {
+            Ok(FabricanteCatalogo { chave: r.get(0)?, fabricante: r.get(1)?, modelos: r.get(2)?, pacotes: r.get(3)? })
+        })?
+        .collect::<Result<_, _>>()?;
+    Ok(v)
+}
+
+#[derive(Debug, Serialize)]
+pub struct ModeloCatalogo {
+    pub modelo: String,
+    pub arch: String,
+    pub versao: Option<String>,
+    pub data: Option<String>,
+    pub assinatura: String,
+    pub pacotes: i64,
+    pub universal: bool,
+}
+
+/// Modelos distintos de um fabricante, com as arquiteturas e o driver mais novo.
+pub fn catalogo_modelos(conn: &Connection, fabricante_canon: &str) -> Result<Vec<ModeloCatalogo>> {
+    let mut st = conn.prepare(
+        "SELECT min(m.nome), group_concat(DISTINCT m.arch), max(p.versao), max(p.data),
+                CASE max(CASE p.assinatura WHEN 'whql' THEN 2 WHEN 'fabricante' THEN 1 ELSE 0 END)
+                  WHEN 2 THEN 'whql' WHEN 1 THEN 'fabricante' ELSE 'ausente' END,
+                count(DISTINCT m.pacote_id), max(m.universal)
+         FROM modelo m JOIN pacote p ON p.id=m.pacote_id
+         WHERE m.fabricante_canon=?1 GROUP BY m.nome_norm ORDER BY min(m.nome)",
+    )?;
+    let v = st
+        .query_map([fabricante_canon], |r| {
+            Ok(ModeloCatalogo {
+                modelo: r.get(0)?,
+                arch: ordenar_archs(&r.get::<_, String>(1)?),
+                versao: r.get(2)?,
+                data: r.get(3)?,
+                assinatura: r.get(4)?,
+                pacotes: r.get(5)?,
+                universal: r.get::<_, i64>(6)? != 0,
             })
         })?
         .collect::<Result<_, _>>()?;

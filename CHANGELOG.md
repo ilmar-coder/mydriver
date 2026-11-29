@@ -5,6 +5,14 @@ Anote as mudanças em **Não lançado**; o `scripts/nova-versao.sh` transforma e
 
 ## [Não lançado]
 
+### Novo
+- **Catálogo** no painel: lista dos fabricantes da biblioteca e, ao clicar, os modelos de cada um, com o tipo de Windows (64 bits, 32 bits, ARM), o driver mais novo e quantas versões existem.
+
+### Alterado
+- A busca do painel mostra uma linha por modelo e versão (antes repetia o modelo para cada entrada do `.inf`), diz o Windows em português (64 bits, 32 bits, ARM) e marca **mais recente** ou **versão anterior** para cada tipo de Windows.
+- A assinatura do pacote é a melhor entre os catálogos dele (antes dependia da ordem de leitura e podia mostrar "fabricante" num driver WHQL).
+- O log de ingestão conta modelos distintos.
+
 ### Alterado
 - As Releases trazem só o app para Windows (x64 e x86) e o servidor do Raspberry Pi; saíram o app para macOS e o pacote RPM.
 

@@ -17,7 +17,7 @@ input,button{font:inherit;padding:8px 10px;border-radius:8px;border:1px solid va
 button{background:var(--ac);color:#fff;border-color:var(--ac);cursor:pointer}button.sec{background:transparent;color:var(--ac)}
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.row input[type=text],.row input[type=password]{flex:1;min-width:180px}
 table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:6px 8px;border-bottom:1px solid var(--bd);text-align:left;vertical-align:top}
-.tw{overflow-x:auto}.ok{color:var(--ok)}.erro{color:var(--er)}.pendente,.processando{color:var(--wa)}
+.tw{overflow-x:auto}.tag{display:inline-block;font-size:12px;padding:1px 7px;border-radius:9px;border:1px solid var(--bd);margin-left:6px;white-space:nowrap}.tag.novo{color:var(--ok);border-color:var(--ok)}.chips{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 10px}.chips button{font-size:13px;padding:5px 10px}.chips button.ativo{outline:2px solid var(--ok)}.ok{color:var(--ok)}.erro{color:var(--er)}.pendente,.processando{color:var(--wa)}
 pre{white-space:pre-wrap;max-height:240px;overflow:auto;font-size:12px;background:var(--bg);padding:8px;border-radius:6px}
 progress{width:100%}a{color:var(--ac)}
 </style>
@@ -47,6 +47,13 @@ progress{width:100%}a{color:var(--ac)}
   </section>
 
   <section class="card">
+    <h2>Catálogo</h2>
+    <p class="mut">Fabricantes e modelos que já estão na biblioteca. Clique num fabricante para ver os modelos.</p>
+    <div class="chips" id="fabs"><span class="mut">Informe o token…</span></div>
+    <div class="tw"><table id="cat"></table></div>
+  </section>
+
+  <section class="card">
     <h2>Procurar modelo</h2>
     <div class="row"><input type="text" id="q" placeholder="ex.: deskjet 2700, L3150, M404" onkeydown="if(event.key==='Enter')procurar()"><button onclick="procurar()">Procurar</button></div>
     <div class="tw"><table id="res"></table></div>
@@ -61,7 +68,7 @@ progress{width:100%}a{color:var(--ac)}
 let token = '';
 try { token = localStorage.getItem('mydriver-token') || '' } catch (e) {}
 document.getElementById('token').value = token;
-function salvarToken(){ token = document.getElementById('token').value.trim(); try{localStorage.setItem('mydriver-token', token)}catch(e){} tudo() }
+function salvarToken(){ token = document.getElementById('token').value.trim(); try{localStorage.setItem('mydriver-token', token)}catch(e){} tudo(); fabricantes() }
 const H = () => ({ 'Authorization': 'Bearer ' + token });
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const mb = b => b > 1e9 ? (b/1e9).toFixed(1)+' GB' : (b/1e6).toFixed(1)+' MB';
@@ -81,15 +88,52 @@ async function stats(){
       + `<div style="grid-column:1/-1" class="mut">Fabricantes: ${fab || '—'}<br>Assinatura: ${ass || '—'}</div>`;
   } catch(e) { el.innerHTML = `<span class="erro">${esc(e.message)}</span>` }
 }
-async function procurar(){
-  const q = document.getElementById('q').value.trim(); if(!q) return;
+// amd64/x86/arm64 -> como o Windows chama
+const WIN = {amd64:'64 bits', x86:'32 bits', arm64:'ARM', ia64:'Itanium'};
+const win = a => String(a||'').split(',').map(x=>x.trim()).filter(Boolean).map(x=>WIN[x]||x).join(' · ');
+const ASS = {whql:'Microsoft (WHQL)', fabricante:'Fabricante', ilegivel:'Ilegível', ausente:'Sem assinatura'};
+const ass = a => ASS[a] || a;
+async function procurar(q){
+  if (typeof q === 'string') document.getElementById('q').value = q;
+  q = document.getElementById('q').value.trim(); if(!q) return;
   const t = document.getElementById('res');
   try {
     const r = await api('api/v1/modelos?q=' + encodeURIComponent(q));
-    t.innerHTML = '<tr><th>Modelo</th><th>Arq.</th><th>Versão</th><th>Data</th><th>Assinatura</th><th></th></tr>' +
-      r.map(x => `<tr><td>${esc(x.modelo)}<div class="mut">${esc(x.fabricante)}</div></td><td>${esc(x.arch)}</td><td>${esc(x.versao)}</td><td>${esc(x.data)}</td><td>${esc(x.assinatura)}</td>
-      <td><a href="api/v1/pacotes/${x.pacote_id}/zip?token=${encodeURIComponent(token)}">baixar .zip</a></td></tr>`).join('') ||
-      '<tr><td class="mut">Nada encontrado.</td></tr>';
+    // "mais recente" vale por modelo e por Windows (64 bits, 32 bits, ARM):
+    // a versão mais nova de cada tipo, as outras são anteriores
+    const novo = {};
+    for (const x of r) for (const a of String(x.arch).split(',').map(s=>s.trim())) {
+      const k = (x.fabricante + '|' + x.modelo + '|' + a).toLowerCase(), d = x.data || '';
+      if (!(k in novo) || d > novo[k]) novo[k] = d;
+    }
+    const eNovo = x => String(x.arch).split(',').map(s=>s.trim()).some(a => (novo[(x.fabricante + '|' + x.modelo + '|' + a).toLowerCase()] ?? '') === (x.data || ''));
+    t.innerHTML = '<tr><th>Modelo</th><th>Windows</th><th>Versão</th><th>Data</th><th>Assinatura</th><th></th></tr>' +
+      r.map(x => {
+        const tag = eNovo(x) ? '<span class="tag novo">mais recente</span>' : '<span class="tag">versão anterior</span>';
+        return `<tr><td>${esc(x.modelo)}<div class="mut">${esc(x.fabricante)}</div></td><td>${esc(win(x.arch))}</td>
+          <td>${esc(x.versao || '—')}${tag}</td><td>${esc(x.data || '—')}</td><td>${esc(ass(x.assinatura))}</td>
+          <td><a href="api/v1/pacotes/${x.pacote_id}/zip?token=${encodeURIComponent(token)}">baixar .zip</a></td></tr>`;
+      }).join('') || '<tr><td class="mut">Nada encontrado.</td></tr>';
+    t.scrollIntoView({behavior:'smooth', block:'nearest'});
+  } catch(e) { t.innerHTML = `<tr><td class="erro">${esc(e.message)}</td></tr>` }
+}
+async function fabricantes(){
+  const el = document.getElementById('fabs');
+  try {
+    const r = await api('api/v1/catalogo');
+    el.innerHTML = r.map(f => `<button class="sec" data-f="${esc(f.chave)}" onclick="modelosDe(this.dataset.f)">${esc(f.fabricante)} <span class="mut">${f.modelos}</span></button>`).join('')
+      || '<span class="mut">A biblioteca ainda está vazia.</span>';
+  } catch(e) { el.innerHTML = `<span class="erro">${esc(e.message)}</span>` }
+}
+async function modelosDe(f){
+  document.querySelectorAll('#fabs button').forEach(b => b.classList.toggle('ativo', b.dataset.f === f));
+  const t = document.getElementById('cat');
+  try {
+    const r = await api('api/v1/catalogo?fabricante=' + encodeURIComponent(f));
+    t.innerHTML = `<tr><th>Modelo (${r.length})</th><th>Windows</th><th>Driver mais novo</th><th>Assinatura</th><th></th></tr>` +
+      r.map(m => `<tr><td>${esc(m.modelo)}${m.universal ? '<span class="tag">universal</span>' : ''}</td><td>${esc(win(m.arch))}</td>
+        <td>${esc(m.versao || '—')} <span class="mut">${esc(m.data || '')}</span>${m.pacotes > 1 ? `<div class="mut">${m.pacotes} versões na biblioteca</div>` : ''}</td>
+        <td>${esc(ass(m.assinatura))}</td><td><a href="#" data-m="${esc(m.modelo)}" onclick="procurar(this.dataset.m);return false">ver e baixar</a></td></tr>`).join('');
   } catch(e) { t.innerHTML = `<tr><td class="erro">${esc(e.message)}</td></tr>` }
 }
 async function fila(){
@@ -137,7 +181,7 @@ async function enviar(files){
 }
 function tudo(){ stats(); fila() }
 fetch('api/v1/versao').then(r=>r.json()).then(v=>document.getElementById('ver').textContent='v'+v.servidor).catch(()=>{});
-tudo(); setInterval(()=>{ if(token) tudo() }, 15000);
+tudo(); fabricantes(); setInterval(()=>{ if(token) tudo() }, 15000);
 </script>
 </body>
 </html>
