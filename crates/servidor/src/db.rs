@@ -277,6 +277,8 @@ pub struct ResultadoTexto {
     pub modelo: String,
     pub fabricante: String,
     pub arch: String,
+    /// Classe do .inf: Printer (impressora), Image (scanner)...
+    pub classe: Option<String>,
     pub versao: Option<String>,
     pub data: Option<String>,
     pub assinatura: String,
@@ -287,7 +289,7 @@ pub struct ResultadoTexto {
 /// arquiteturas juntas ("amd64, arm64"), em vez de uma por entrada do .inf.
 pub fn buscar_texto(conn: &Connection, q: &str, limite: usize) -> Result<Vec<ResultadoTexto>> {
     let mut sql = String::from(
-        "SELECT m.pacote_id, min(m.nome), min(m.fabricante), group_concat(DISTINCT m.arch), p.versao, p.data, p.assinatura
+        "SELECT m.pacote_id, min(m.nome), min(m.fabricante), group_concat(DISTINCT m.arch), p.versao, p.data, p.assinatura, p.classe
          FROM modelo m JOIN pacote p ON p.id=m.pacote_id WHERE 1=1",
     );
     let termos: Vec<String> = q
@@ -315,6 +317,7 @@ pub fn buscar_texto(conn: &Connection, q: &str, limite: usize) -> Result<Vec<Res
                 modelo: r.get(1)?,
                 fabricante: r.get(2)?,
                 arch: ordenar_archs(&r.get::<_, String>(3)?),
+                classe: r.get(7)?,
                 versao: r.get(4)?,
                 data: r.get(5)?,
                 assinatura: r.get(6)?,
@@ -350,8 +353,8 @@ pub fn catalogo_fabricantes(conn: &Connection) -> Result<Vec<FabricanteCatalogo>
         "SELECT m.fabricante_canon,
                 (SELECT x.fabricante FROM modelo x WHERE x.fabricante_canon=m.fabricante_canon
                  GROUP BY x.fabricante ORDER BY count(*) DESC, x.fabricante LIMIT 1),
-                count(DISTINCT m.nome_norm), count(DISTINCT m.pacote_id)
-         FROM modelo m GROUP BY 1 ORDER BY 2 COLLATE NOCASE",
+                count(DISTINCT m.nome_norm || '|' || coalesce(p.classe, '')), count(DISTINCT m.pacote_id)
+         FROM modelo m JOIN pacote p ON p.id=m.pacote_id GROUP BY 1 ORDER BY 2 COLLATE NOCASE",
     )?;
     let v = st
         .query_map([], |r| {
@@ -364,6 +367,7 @@ pub fn catalogo_fabricantes(conn: &Connection) -> Result<Vec<FabricanteCatalogo>
 #[derive(Debug, Serialize)]
 pub struct ModeloCatalogo {
     pub modelo: String,
+    pub classe: Option<String>,
     pub arch: String,
     pub versao: Option<String>,
     pub data: Option<String>,
@@ -378,14 +382,15 @@ pub fn catalogo_modelos(conn: &Connection, fabricante_canon: &str) -> Result<Vec
         "SELECT min(m.nome), group_concat(DISTINCT m.arch), max(p.versao), max(p.data),
                 CASE max(CASE p.assinatura WHEN 'whql' THEN 2 WHEN 'fabricante' THEN 1 ELSE 0 END)
                   WHEN 2 THEN 'whql' WHEN 1 THEN 'fabricante' ELSE 'ausente' END,
-                count(DISTINCT m.pacote_id), max(m.universal)
+                count(DISTINCT m.pacote_id), max(m.universal), p.classe
          FROM modelo m JOIN pacote p ON p.id=m.pacote_id
-         WHERE m.fabricante_canon=?1 GROUP BY m.nome_norm ORDER BY min(m.nome)",
+         WHERE m.fabricante_canon=?1 GROUP BY m.nome_norm, p.classe ORDER BY min(m.nome), p.classe DESC",
     )?;
     let v = st
         .query_map([fabricante_canon], |r| {
             Ok(ModeloCatalogo {
                 modelo: r.get(0)?,
+                classe: r.get(7)?,
                 arch: ordenar_archs(&r.get::<_, String>(1)?),
                 versao: r.get(2)?,
                 data: r.get(3)?,

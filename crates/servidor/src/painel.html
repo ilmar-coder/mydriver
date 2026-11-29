@@ -91,6 +91,8 @@ async function stats(){
 // amd64/x86/arm64 -> como o Windows chama
 const WIN = {amd64:'64 bits', x86:'32 bits', arm64:'ARM', ia64:'Itanium'};
 const win = a => String(a||'').split(',').map(x=>x.trim()).filter(Boolean).map(x=>WIN[x]||x).join(' · ');
+const TIPO = {printer:'Impressora', image:'Scanner', fax:'Fax', ports:'Porta', usb:'USB'};
+const tipo = c => TIPO[String(c||'').toLowerCase()] || c || '—';
 const ASS = {whql:'Microsoft (WHQL)', fabricante:'Fabricante', ilegivel:'Ilegível', ausente:'Sem assinatura'};
 const ass = a => ASS[a] || a;
 async function procurar(q){
@@ -103,14 +105,14 @@ async function procurar(q){
     // a versão mais nova de cada tipo, as outras são anteriores
     const novo = {};
     for (const x of r) for (const a of String(x.arch).split(',').map(s=>s.trim())) {
-      const k = (x.fabricante + '|' + x.modelo + '|' + a).toLowerCase(), d = x.data || '';
+      const k = (x.fabricante + '|' + x.modelo + '|' + x.classe + '|' + a).toLowerCase(), d = x.data || '';
       if (!(k in novo) || d > novo[k]) novo[k] = d;
     }
-    const eNovo = x => String(x.arch).split(',').map(s=>s.trim()).some(a => (novo[(x.fabricante + '|' + x.modelo + '|' + a).toLowerCase()] ?? '') === (x.data || ''));
-    t.innerHTML = '<tr><th>Modelo</th><th>Windows</th><th>Versão</th><th>Data</th><th>Assinatura</th><th></th></tr>' +
+    const eNovo = x => String(x.arch).split(',').map(s=>s.trim()).some(a => (novo[(x.fabricante + '|' + x.modelo + '|' + x.classe + '|' + a).toLowerCase()] ?? '') === (x.data || ''));
+    t.innerHTML = '<tr><th>Modelo</th><th>Tipo</th><th>Windows</th><th>Versão</th><th>Data</th><th>Assinatura</th><th></th></tr>' +
       r.map(x => {
         const tag = eNovo(x) ? '<span class="tag novo">mais recente</span>' : '<span class="tag">versão anterior</span>';
-        return `<tr><td>${esc(x.modelo)}<div class="mut">${esc(x.fabricante)}</div></td><td>${esc(win(x.arch))}</td>
+        return `<tr><td>${esc(x.modelo)}<div class="mut">${esc(x.fabricante)}</div></td><td>${esc(tipo(x.classe))}</td><td>${esc(win(x.arch))}</td>
           <td>${esc(x.versao || '—')}${tag}</td><td>${esc(x.data || '—')}</td><td>${esc(ass(x.assinatura))}</td>
           <td><a href="api/v1/pacotes/${x.pacote_id}/zip?token=${encodeURIComponent(token)}">baixar .zip</a></td></tr>`;
       }).join('') || '<tr><td class="mut">Nada encontrado.</td></tr>';
@@ -130,8 +132,8 @@ async function modelosDe(f){
   const t = document.getElementById('cat');
   try {
     const r = await api('api/v1/catalogo?fabricante=' + encodeURIComponent(f));
-    t.innerHTML = `<tr><th>Modelo (${r.length})</th><th>Windows</th><th>Driver mais novo</th><th>Assinatura</th><th></th></tr>` +
-      r.map(m => `<tr><td>${esc(m.modelo)}${m.universal ? '<span class="tag">universal</span>' : ''}</td><td>${esc(win(m.arch))}</td>
+    t.innerHTML = `<tr><th>Modelo (${r.length})</th><th>Tipo</th><th>Windows</th><th>Driver mais novo</th><th>Assinatura</th><th></th></tr>` +
+      r.map(m => `<tr><td>${esc(m.modelo)}${m.universal ? '<span class="tag">universal</span>' : ''}</td><td>${esc(tipo(m.classe))}</td><td>${esc(win(m.arch))}</td>
         <td>${esc(m.versao || '—')} <span class="mut">${esc(m.data || '')}</span>${m.pacotes > 1 ? `<div class="mut">${m.pacotes} versões na biblioteca</div>` : ''}</td>
         <td>${esc(ass(m.assinatura))}</td><td><a href="#" data-m="${esc(m.modelo)}" onclick="procurar(this.dataset.m);return false">ver e baixar</a></td></tr>`).join('');
   } catch(e) { t.innerHTML = `<tr><td class="erro">${esc(e.message)}</td></tr>` }

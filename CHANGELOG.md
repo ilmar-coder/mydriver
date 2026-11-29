@@ -5,6 +5,9 @@ Anote as mudanças em **Não lançado**; o `scripts/nova-versao.sh` transforma e
 
 ## [Não lançado]
 
+### Corrigido
+- Catálogo e busca separam o driver por tipo (Impressora, Scanner): o scanner de um modelo não some mais dentro da linha da impressora de mesmo nome.
+
 ## [0.1.8] - 2026-11-29
 
 ### Novo
