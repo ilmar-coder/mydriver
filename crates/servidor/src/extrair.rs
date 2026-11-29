@@ -324,8 +324,10 @@ fn com_senha(f: &Ferramentas, sete: &Path, arquivo: &Path, destino: &Path) -> Re
         limpar(destino);
         let mut c = Command::new(sete);
         c.args(["x", "-y", "-bd"]).arg(format!("-p{s}")).arg(format!("-o{}", destino.display())).arg(arquivo);
-        if rodar(&mut c).is_ok() {
-            return Ok(());
+        match rodar(&mut c) {
+            Ok(()) => return Ok(()),
+            Err(e) if crate::cancelar::pedido() => return Err(e),
+            Err(_) => {}
         }
     }
     limpar(destino);
@@ -384,6 +386,11 @@ fn rodar(c: &mut Command) -> Result<()> {
                 return Ok(());
             }
             bail!("saiu com {st}");
+        }
+        if crate::cancelar::pedido() {
+            let _ = filho.kill();
+            let _ = filho.wait();
+            bail!("{}", crate::cancelar::MENSAGEM);
         }
         if inicio.elapsed() > TEMPO_LIMITE {
             let _ = filho.kill();

@@ -608,6 +608,32 @@ pub fn marcar_inicio(conn: &Connection, id: i64) -> Result<()> {
     Ok(())
 }
 
+/// Cancela uma ingestão que ainda não começou. Devolve a origem.
+pub fn cancelar_pendente(conn: &Connection, id: i64) -> Result<Option<String>> {
+    let origem: Option<String> = conn
+        .query_row("SELECT origem FROM ingestao WHERE id=?1 AND status='pendente'", [id], |r| r.get(0))
+        .optional()?;
+    if origem.is_some() {
+        conn.execute(
+            "UPDATE ingestao SET status='cancelada', fim=?2, log='cancelada antes de começar' WHERE id=?1",
+            params![id, agora()],
+        )?;
+    }
+    Ok(origem)
+}
+
+pub fn status_ingestao(conn: &Connection, id: i64) -> Result<Option<String>> {
+    Ok(conn.query_row("SELECT status FROM ingestao WHERE id=?1", [id], |r| r.get(0)).optional()?)
+}
+
+pub fn marcar_cancelada(conn: &Connection, id: i64, log: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE ingestao SET status='cancelada', fim=?2, log=?3 WHERE id=?1",
+        params![id, agora(), log],
+    )?;
+    Ok(())
+}
+
 pub fn marcar_fim(conn: &Connection, id: i64, ok: bool, relatorio: Option<&str>, log: &str) -> Result<()> {
     conn.execute(
         "UPDATE ingestao SET status=?2, fim=?3, relatorio=?4, log=?5 WHERE id=?1",

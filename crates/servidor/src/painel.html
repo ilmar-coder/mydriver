@@ -17,7 +17,7 @@ input,button{font:inherit;padding:8px 10px;border-radius:8px;border:1px solid va
 button{background:var(--ac);color:#fff;border-color:var(--ac);cursor:pointer}button.sec{background:transparent;color:var(--ac)}
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.row input[type=text],.row input[type=password]{flex:1;min-width:180px}
 table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:6px 8px;border-bottom:1px solid var(--bd);text-align:left;vertical-align:top}
-.tw{overflow-x:auto}.tag{display:inline-block;font-size:12px;padding:1px 7px;border-radius:9px;border:1px solid var(--bd);margin-left:6px;white-space:nowrap}.tag.novo{color:var(--ok);border-color:var(--ok)}.chips{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 10px}.chips button{font-size:13px;padding:5px 10px}.chips button.ativo{outline:2px solid var(--ok)}.ok{color:var(--ok)}.erro{color:var(--er)}.pendente,.processando{color:var(--wa)}
+.tw{overflow-x:auto}.tag{display:inline-block;font-size:12px;padding:1px 7px;border-radius:9px;border:1px solid var(--bd);margin-left:6px;white-space:nowrap}.tag.novo{color:var(--ok);border-color:var(--ok)}.chips{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 10px}.chips button{font-size:13px;padding:5px 10px}.chips button.ativo{outline:2px solid var(--ok)}.ok{color:var(--ok)}.erro{color:var(--er)}.pendente,.processando{color:var(--wa)}.cancelada{color:var(--mut)}button.mini{font-size:12px;padding:3px 8px;margin-top:4px}
 pre{white-space:pre-wrap;max-height:240px;overflow:auto;font-size:12px;background:var(--bg);padding:8px;border-radius:6px}
 progress{width:100%}a{color:var(--ac)}
 </style>
@@ -43,7 +43,7 @@ progress{width:100%}a{color:var(--ac)}
       <input type="file" id="arqs" multiple hidden onchange="enviar(this.files)">
       <input type="password" id="senha-envio" placeholder="Senha do arquivo (só se tiver)" autocomplete="off" style="max-width:240px">
     </div>
-    <div id="envio" class="mut" style="margin-top:8px"></div>
+    <div class="row" style="margin-top:8px"><span id="envio" class="mut"></span><button class="sec mini" id="cancelar-envio" hidden onclick="cancelarEnvio()">Cancelar envio</button></div>
     <progress id="prog" value="0" max="1" hidden></progress>
   </section>
 
@@ -68,7 +68,7 @@ progress{width:100%}a{color:var(--ac)}
       <input type="file" id="app-arqs" multiple hidden onchange="enviarApp(this.files)">
     </div>
     <datalist id="lista-fabs"></datalist>
-    <div id="app-envio" class="mut" style="margin-top:8px"></div>
+    <div class="row" style="margin-top:8px"><span id="app-envio" class="mut"></span><button class="sec mini" id="cancelar-app" hidden onclick="cancelarEnvio()">Cancelar envio</button></div>
     <progress id="app-prog" value="0" max="1" hidden></progress>
     <div class="tw"><table id="apps"></table></div>
   </section>
@@ -167,13 +167,24 @@ async function fila(){
       const rel = i.relatorio;
       const res = rel ? `${rel.pacotes_novos} pacotes novos, ${rel.pacotes_duplicados} repetidos, ${rel.modelos_novos} modelos, ${mb(rel.bytes_novos)} guardados de ${mb(rel.bytes_entrada)}` : '';
       return `<tr><td>${i.id}</td><td>${esc(i.origem.split('/').pop())}<div class="mut">${esc(i.criado_em)}</div></td>
-        <td class="${esc(i.status)}">${esc(i.status)}${i.status === 'erro' || (i.log || '').includes('ficou guardado em falhas/') ? `<div><button class="sec" style="font-size:12px;padding:3px 8px;margin-top:4px" onclick="repetir(${i.id}, ${(i.log || '').includes('senha')})">Tentar de novo</button></div>` : ''}</td><td>${res}${i.log ? `<details><summary class="mut">log</summary><pre>${esc(i.log)}</pre></details>`:''}</td></tr>`
+        <td class="${esc(i.status)}">${esc(i.status)}${i.status === 'pendente' || i.status === 'processando' ? `<div><button class="sec mini" onclick="cancelarIngestao(${i.id})">Cancelar</button></div>` : ''}${i.status === 'erro' || (i.log || '').includes('ficou guardado em falhas/') ? `<div><button class="sec mini" onclick="repetir(${i.id}, ${(i.log || '').includes('senha')})">Tentar de novo</button></div>` : ''}</td><td>${res}${i.log ? `<details><summary class="mut">log</summary><pre>${esc(i.log)}</pre></details>`:''}</td></tr>`
     }).join('');
   } catch(e) { t.innerHTML = `<tr><td class="mut">${esc(e.message)}</td></tr>` }
 }
 // Sobe os arquivos para um lote novo do servidor e devolve o id do lote.
+// Envio em andamento (um por vez), para o botão "Cancelar envio".
+let envioAtual = null;
+async function cancelarEnvio(){
+  const e = envioAtual; if (!e) return;
+  e.cancelado = true; e.ctrl.abort();
+  try { await api('api/v1/envio/' + e.lote, { method:'DELETE' }) } catch(_) {}
+}
 async function subirLote(files, st, pr){
+  if (envioAtual) throw new Error('já tem um envio em andamento');
   const lote = Date.now().toString(36) + Math.random().toString(36).slice(2,8);
+  const eu = envioAtual = { lote, cancelado:false, ctrl:new AbortController() };
+  for (const b of ['cancelar-envio','cancelar-app']) document.getElementById(b).hidden = false;
+  try {
   const total = [...files].reduce((s,f)=>s+f.size,0); let feito = 0;
   pr.hidden = false; pr.max = total || 1;
     for (const f of files) {
@@ -185,8 +196,9 @@ async function subirLote(files, st, pr){
       for (let ini = 0; ini < f.size || ini === 0; ini += PEDACO) {
         const fim = Math.min(ini + PEDACO, f.size), ultimo = fim >= f.size ? 1 : 0;
         for (let tent = 1; ; tent++) {
-          try { await api(`${base}&inicio=${ini}&ultimo=${ultimo}`, { method:'POST', body:f.slice(ini, fim) }); break }
-          catch(e) { if (tent >= 5) throw e; st.textContent = `Falha de rede, tentando de novo (${tent}/4)…`; await new Promise(r=>setTimeout(r, 2000*tent)) }
+          if (eu.cancelado) throw new Error('envio cancelado; nada ficou no servidor');
+          try { await api(`${base}&inicio=${ini}&ultimo=${ultimo}`, { method:'POST', body:f.slice(ini, fim), signal:eu.ctrl.signal }); break }
+          catch(e) { if (eu.cancelado) throw new Error('envio cancelado; nada ficou no servidor'); if (tent >= 5) throw e; st.textContent = `Falha de rede, tentando de novo (${tent}/4)…`; await new Promise(r=>setTimeout(r, 2000*tent)) }
         }
         pr.value = feito + fim;
         st.textContent = `Enviando ${rel} (${mb(feito + fim)} de ${mb(total)})…`;
@@ -194,7 +206,16 @@ async function subirLote(files, st, pr){
       }
       feito += f.size; pr.value = feito;
     }
+  } finally {
+    envioAtual = null;
+    for (const b of ['cancelar-envio','cancelar-app']) document.getElementById(b).hidden = true;
+  }
   return lote;
+}
+async function cancelarIngestao(id){
+  if (!confirm(`Cancelar o processamento #${id}? O arquivo enviado é apagado do servidor.`)) return;
+  try { const r = await api(`api/v1/ingestoes/${id}/cancelar`, { method:'POST' }); fila(); if (r.status === 'cancelando') setTimeout(fila, 3000) }
+  catch(e) { alert(e.message) }
 }
 async function repetir(id, pedeSenha){
   const senha = prompt(pedeSenha ? 'Senha do arquivo:' : 'Senha do arquivo (deixe em branco se não tiver):');

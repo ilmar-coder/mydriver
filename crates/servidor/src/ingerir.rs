@@ -131,6 +131,9 @@ fn ingerir_em(
 
     let mut i = 0;
     while i < raizes.len() {
+        if crate::cancelar::pedido() {
+            bail!("{}", crate::cancelar::MENSAGEM);
+        }
         let (dir, prof, temporaria, rotulo) = {
             let r = &raizes[i];
             (r.dir.clone(), r.profundidade, r.temporaria, r.rotulo.clone())
@@ -169,6 +172,9 @@ fn ingerir_em(
         }
 
         for arq in compactados {
+            if crate::cancelar::pedido() {
+                bail!("{}", crate::cancelar::MENSAGEM);
+            }
             if extraido_total >= limite_total {
                 rel.erro(log, "limite de extração atingido; o resto não foi aberto".into());
                 break;

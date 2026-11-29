@@ -46,6 +46,7 @@ fn trabalhador(amb: Arc<Ambiente>) {
 }
 
 pub fn processar(amb: &Ambiente, conn: &mut rusqlite::Connection, id: i64, origem: &str) {
+    crate::cancelar::limpar();
     let _ = db::marcar_inicio(conn, id);
     tracing::info!("ingestão #{id}: {origem}");
     let mut log = String::new();
@@ -112,6 +113,15 @@ pub fn processar(amb: &Ambiente, conn: &mut rusqlite::Connection, id: i64, orige
                 }
             }
         }
+        Err(_) if crate::cancelar::pedido() => {
+            crate::cancelar::limpar();
+            log.push_str("CANCELADO pelo usuário; o arquivo enviado foi apagado do servidor\n");
+            let _ = db::marcar_cancelada(conn, id, &log);
+            tracing::info!("ingestão #{id} cancelada");
+            if na_entrada {
+                remover(&caminho);
+            }
+        }
         Err(e) => {
             log.push_str(&format!("ERRO: {e:#}\n"));
             let _ = db::marcar_fim(conn, id, false, None, &log);
@@ -123,7 +133,7 @@ pub fn processar(amb: &Ambiente, conn: &mut rusqlite::Connection, id: i64, orige
     }
 }
 
-fn remover(p: &Path) {
+pub fn remover(p: &Path) {
     let r = if p.is_dir() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) };
     if let Err(e) = r {
         tracing::warn!("não apaguei {}: {e}", p.display());

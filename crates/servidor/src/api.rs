@@ -140,6 +140,8 @@ pub fn rotas(estado: Arc<Estado>) -> Router {
         .route("/api/v1/envio/{lote}/concluir", post(envio_concluir))
         .route("/api/v1/envio/{lote}/aplicativo", post(envio_aplicativo))
         .route("/api/v1/ingestoes/{id}/repetir", post(repetir_ingestao))
+        .route("/api/v1/ingestoes/{id}/cancelar", post(cancelar_ingestao))
+        .route("/api/v1/envio/{lote}", delete(cancelar_envio))
         .route("/api/v1/aplicativos/{sha}", delete(remover_aplicativo))
         .layer(DefaultBodyLimit::disable())
         .route_layer(middleware::from_fn_with_state(estado.clone(), exigir_admin));
@@ -373,8 +375,13 @@ async fn envio_arquivo(
     let rel = c.caminho.as_deref().and_then(relativo_seguro).ok_or_else(|| invalido("caminho inválido"))?;
     let dir_lote = e.amb.dirs.entrada.join(format!(".lote-{lote}"));
     let destino = dir_lote.join(&rel);
-    if let Some(p) = destino.parent() {
-        tokio::fs::create_dir_all(p).await.map_err(anyhow::Error::from)?;
+    // Só o 1º pedaço cria pastas: um envio cancelado (lote apagado) não renasce.
+    if matches!(c.inicio, None | Some(0)) {
+        if let Some(p) = destino.parent() {
+            tokio::fs::create_dir_all(p).await.map_err(anyhow::Error::from)?;
+        }
+    } else if !dir_lote.is_dir() {
+        return Err(nao_achado("envio cancelado"));
     }
     let tmp = destino.with_file_name(format!(
         ".{}.parcial",
@@ -584,5 +591,40 @@ async fn remover_aplicativo(State(e): State<Arc<Estado>>, CaminhoUrl(sha): Camin
             Ok(StatusCode::NO_CONTENT)
         }
         None => Err(nao_achado("aplicativo não encontrado")),
+    }
+}
+
+/// Cancela um envio pela metade: apaga o que já chegou.
+async fn cancelar_envio(State(e): State<Arc<Estado>>, CaminhoUrl(lote): CaminhoUrl<String>) -> R<StatusCode> {
+    if !lote_valido(&lote) {
+        return Err(invalido("lote inválido"));
+    }
+    let dir = e.amb.dirs.entrada.join(format!(".lote-{lote}"));
+    if dir.is_dir() {
+        tokio::fs::remove_dir_all(&dir).await.map_err(anyhow::Error::from)?;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Cancela uma ingestão: na fila, sai na hora; em andamento, para as
+/// ferramentas de extração e o arquivo enviado é apagado.
+async fn cancelar_ingestao(State(e): State<Arc<Estado>>, CaminhoUrl(id): CaminhoUrl<i64>) -> R<Json<serde_json::Value>> {
+    let conn = e.conn.lock().unwrap();
+    match db::status_ingestao(&conn, id)?.as_deref() {
+        Some("pendente") => {
+            if let Some(origem) = db::cancelar_pendente(&conn, id)? {
+                let p = PathBuf::from(origem);
+                if p.starts_with(&e.amb.dirs.entrada) {
+                    fila::remover(&p);
+                }
+            }
+            Ok(Json(serde_json::json!({ "status": "cancelada" })))
+        }
+        Some("processando") => {
+            crate::cancelar::pedir();
+            Ok(Json(serde_json::json!({ "status": "cancelando" })))
+        }
+        Some(_) => Err(invalido("essa ingestão já terminou")),
+        None => Err(nao_achado("ingestão não encontrada")),
     }
 }
