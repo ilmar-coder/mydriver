@@ -5,6 +5,11 @@ Anote as mudanças em **Não lançado**; o `scripts/nova-versao.sh` transforma e
 
 ## [Não lançado]
 
+### Corrigido
+- Instaladores `.exe` que levam o driver como compactado embutido (comum em Epson e outros fabricantes) agora são abertos: o 7-Zip procura cab/zip/7z escondidos dentro do programa.
+- Quando nenhum driver é encontrado, o original não é mais apagado: vai para `falhas/`, com o motivo no log. Se algum instalador dentro de uma pasta não abrir, a pasta também fica guardada em `falhas/`.
+- Utilitários `.exe` comuns dentro de pastas de driver não contam mais como falha.
+
 ## [0.1.4] - 2026-11-29
 
 ### Corrigido

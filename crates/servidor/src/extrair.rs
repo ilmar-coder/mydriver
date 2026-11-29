@@ -230,10 +230,51 @@ fn extrair_exe(f: &Ferramentas, arquivo: &Path, destino: &Path) -> Result<()> {
             Err(e) => erros.push(format!("unar: {e}")),
         }
     }
+    // Última tentativa: procurar compactados embutidos em qualquer ponto do
+    // .exe (cab/zip/7z no fim do arquivo ou nos recursos), como fazem muitos
+    // instaladores de fabricante. O que for achado é aberto depois pela ingestão.
+    if let Some(s) = &f.sete_zip {
+        limpar(destino);
+        let mut c = Command::new(s);
+        c.args(["x", "-t#", "-y", "-bd", "-pmydriver"]).arg(format!("-o{}", destino.display())).arg(arquivo);
+        // O 7-Zip sai com erro quando não acha nada além do próprio programa;
+        // só o tempo limite é falha de verdade.
+        match rodar(&mut c) {
+            Err(e) if e.to_string().contains("tempo limite") => erros.push(format!("7z (embutidos): {e}")),
+            _ if manter_embutidos(arquivo, destino) > 0 => return Ok(()),
+            _ => {
+                limpar(destino);
+                bail!("executável comum (nenhum instalador ou compactado dentro)");
+            }
+        }
+        limpar(destino);
+    }
     if erros.is_empty() {
         bail!("executável comum (não é instalador desempacotável)");
     }
     bail!("{}", erros.join("; "))
+}
+
+/// Do que a procura de embutidos soltou, fica só o que dá para abrir. Sai o
+/// próprio programa (quase do tamanho do original), que abriria em círculo.
+fn manter_embutidos(original: &Path, destino: &Path) -> usize {
+    let tam = original.metadata().map(|m| m.len()).unwrap_or(0);
+    let mut ficaram = 0;
+    for e in std::fs::read_dir(destino).into_iter().flatten().flatten() {
+        let p = e.path();
+        let len = e.metadata().map(|m| m.len()).unwrap_or(0);
+        let util = e.file_type().map(|t| t.is_file()).unwrap_or(false)
+            && len * 10 < tam * 9
+            && identificar(&p).is_some();
+        if util {
+            ficaram += 1;
+        } else if p.is_dir() {
+            let _ = std::fs::remove_dir_all(&p);
+        } else {
+            let _ = std::fs::remove_file(&p);
+        }
+    }
+    ficaram
 }
 
 fn sete_x(s: &Path, arquivo: &Path, destino: &Path) -> Command {

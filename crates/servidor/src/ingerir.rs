@@ -185,10 +185,12 @@ fn ingerir_em(
                     });
                 }
                 Err(e) => {
-                    rel.compactados_falhos += 1;
                     let _ = std::fs::remove_dir_all(&destino);
-                    // exe comum não é erro, só não é instalador
-                    if !e.to_string().contains("executável comum") {
+                    // exe comum (utilitário, desinstalador...) não é erro, só não é instalador
+                    if e.to_string().contains("executável comum") {
+                        log(&format!("{rotulo}>{nome}: programa comum, sem driver dentro (ignorado)"));
+                    } else {
+                        rel.compactados_falhos += 1;
                         rel.erro(log, format!("{rotulo}>{nome}: {e:#}"));
                     }
                 }

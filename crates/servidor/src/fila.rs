@@ -59,7 +59,31 @@ pub fn processar(amb: &Ambiente, conn: &mut rusqlite::Connection, id: i64, orige
         }
     });
     let na_entrada = caminho.starts_with(&amb.dirs.entrada);
+    // Nenhum .inf de impressora em lugar nenhum: não apaga o original, que vai
+    // para falhas/ (dá para mandar de novo quando o servidor souber abri-lo).
+    let r = r.and_then(|rel| {
+        if rel.infs_lidos == 0 && rel.pacotes_novos == 0 && rel.pacotes_duplicados == 0 {
+            let motivo = if rel.compactados_falhos > 0 {
+                "nenhum driver encontrado: o instalador não pôde ser aberto (veja os avisos acima)"
+            } else {
+                "nenhum driver de impressora (.inf) encontrado"
+            };
+            anyhow::bail!("{motivo}; o arquivo original ficou guardado em falhas/")
+        }
+        Ok(rel)
+    });
     match r {
+        Ok(rel) if na_entrada && rel.compactados_falhos > 0 => {
+            // Achou drivers, mas algum compactado lá dentro não abriu: guarda o
+            // original em vez de apagar, para não perder o que não foi lido.
+            log.push_str(&format!(
+                "{} compactado(s) não abriram; o original ficou guardado em falhas/\n",
+                rel.compactados_falhos
+            ));
+            let json = serde_json::to_string(&rel).ok();
+            let _ = db::marcar_fim(conn, id, true, json.as_deref(), &log);
+            mover(&caminho, &amb.dirs.falhas);
+        }
         Ok(rel) => {
             let json = serde_json::to_string(&rel).ok();
             let _ = db::marcar_fim(conn, id, true, json.as_deref(), &log);
