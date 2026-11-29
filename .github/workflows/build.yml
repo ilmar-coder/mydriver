@@ -32,7 +32,7 @@ jobs:
 
   linux:
     needs: versao
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -59,7 +59,7 @@ jobs:
 
   servidor-raspberry:
     needs: versao
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-22.04-arm
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -67,6 +67,11 @@ jobs:
       - run: cargo build --release -p mydriver-servidor
       - run: |
           mkdir -p dist && cp target/release/mydriver-servidor dist/mydriver-servidor-linux-arm64
+      - name: Compatível com Raspberry Pi OS (glibc 2.36)
+        run: |
+          v=$(objdump -T dist/mydriver-servidor-linux-arm64 | grep -o "GLIBC_[0-9.]*" | sort -uV | tail -1)
+          echo "maior glibc exigida: $v"
+          [ "$(printf "%s\nGLIBC_2.36\n" "$v" | sort -V | tail -1)" = "GLIBC_2.36" ]
       - uses: actions/upload-artifact@v4
         with:
           name: raspberry

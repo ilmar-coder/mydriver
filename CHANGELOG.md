@@ -5,6 +5,9 @@ Anote as mudanças em **Não lançado**; o `scripts/nova-versao.sh` transforma e
 
 ## [Não lançado]
 
+### Corrigido
+- O servidor para Raspberry Pi não abria no Raspberry Pi OS 12 (bookworm): agora é compilado com glibc 2.35. Os binários Linux também passam a rodar em distribuições mais antigas.
+
 ## [0.1.0] - 2026-11-28
 
 ### Servidor (biblioteca de drivers)
