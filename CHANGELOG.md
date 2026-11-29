@@ -5,6 +5,9 @@ Anote as mudanças em **Não lançado**; o `scripts/nova-versao.sh` transforma e
 
 ## [Não lançado]
 
+### Alterado
+- As Releases trazem só o app para Windows (x64 e x86) e o servidor do Raspberry Pi; saíram o app para macOS e o pacote RPM.
+
 ## [0.1.6] - 2026-11-29
 
 ### Corrigido

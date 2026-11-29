@@ -22,15 +22,3 @@ ureq = { version = "3", features = ["json"] }
 
 [build-dependencies]
 winresource = "0.1"
-
-[package.metadata.generate-rpm]
-name = "mydriver"
-summary = "MyDriver: encontra e instala drivers de impressora"
-license = "Proprietary"
-assets = [
-  { source = "target/release/mydriver", dest = "/usr/bin/mydriver", mode = "755" },
-  { source = "target/release/mydriver-servidor", dest = "/usr/bin/mydriver-servidor", mode = "755" },
-  { source = "packaging/linux/mydriver.desktop", dest = "/usr/share/applications/mydriver.desktop", mode = "644" },
-  { source = "packaging/linux/mydriver.service", dest = "/usr/lib/systemd/system/mydriver.service", mode = "644" },
-]
-auto-req = "no"

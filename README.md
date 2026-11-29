@@ -24,10 +24,10 @@ Sua biblioteca própria de drivers de impressora. Na casa do cliente você abre 
 | Pasta | O quê |
 |---|---|
 | `crates/servidor` | `mydriver-servidor`: ingestão, banco, busca, API e painel web |
-| `crates/app` | `mydriver`: app do técnico (egui), Windows x64/x86, macOS, Linux |
+| `crates/app` | `mydriver`: app do técnico (egui) para Windows x64/x86 |
 | `crates/comum` | Tipos e regras que app e servidor precisam calcular igual |
 | `crates/atualizacao` | Atualização automática pelas Releases do GitHub |
-| `scripts/` | Instalação no Pi, nova versão, empacotamento macOS |
+| `scripts/` | Instalação no Pi e nova versão |
 
 ## Servidor no Raspberry Pi
 
@@ -114,8 +114,6 @@ Quando não acha nada, o app registra o pedido no servidor (`/api/v1/nao-encontr
 Baixe na [última versão](https://github.com/ilmar-coder/mydriver/releases/latest):
 
 - **Windows:** `MyDriver-windows-x64.exe` ou `MyDriver-windows-x86.exe`. Arquivo único, sem instalar; pede administrador ao abrir.
-- **macOS:** `MyDriver-macos-universal.zip` (Apple Silicon e Intel). Fora do Windows o app procura e baixa o driver; a instalação automática é só no Windows.
-- **Linux:** `sudo dnf install ./mydriver-*.x86_64.rpm`
 
 Na primeira vez, informe em **Configurações** o endereço do servidor e o token de técnico:
 
@@ -135,7 +133,7 @@ No Windows o app confere a assinatura com o próprio sistema (`Get-AuthenticodeS
   ```
 
   O script ajusta a versão, fecha o changelog, faz commit, cria a tag `v0.2.0` e envia. O GitHub Actions compila tudo, publica a Release com as notas do changelog e o SHA-256 de cada arquivo.
-- O app consulta a Release ao abrir. Havendo versão nova, mostra a faixa **Atualizar agora**: baixa, confere o SHA-256, troca o executável (no Windows, o `.exe`; no macOS, o `MyDriver.app`) e reabre. Instalado por RPM, ele mostra o comando `dnf`.
+- O app consulta a Release ao abrir. Havendo versão nova, mostra a faixa **Atualizar agora**: baixa, confere o SHA-256, troca o `.exe` e reabre.
 - O servidor se atualiza com `sudo mydriver-servidor atualizar` (ou rodando o script de instalação de novo).
 
 ## Desenvolvimento
