@@ -189,25 +189,37 @@ fn extrair_zip(arquivo: &Path, destino: &Path, limite: u64) -> Result<()> {
     Ok(())
 }
 
-fn tipo_7z(sete: &Path, arquivo: &Path) -> Option<String> {
-    let out = Command::new(sete)
+/// Formatos que o 7-Zip enxerga no arquivo, de fora para dentro. Um
+/// autoextraível (WinZip, 7-Zip SFX...) aparece como `PE` seguido de `zip`.
+fn tipos_7z(sete: &Path, arquivo: &Path) -> Vec<String> {
+    let Ok(out) = Command::new(sete)
         .args(["l", "-slt", "-pmydriver", "-bd"])
         .arg(arquivo)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
-        .ok()?;
+    else {
+        return vec![];
+    };
     let txt = String::from_utf8_lossy(&out.stdout);
-    // o primeiro "Type = " descreve o arquivo aberto
-    txt.lines().find_map(|l| l.strip_prefix("Type = ").map(|t| t.trim().to_string()))
+    // Os "Type = " ficam no cabeçalho, antes da lista de arquivos ("----------").
+    txt.lines()
+        .take_while(|l| !l.starts_with("----------"))
+        .filter_map(|l| l.strip_prefix("Type = ").map(|t| t.trim().to_string()))
+        .collect()
+}
+
+fn so_programa(t: &str) -> bool {
+    matches!(t, "PE" | "COFF" | "TE" | "ELF" | "MachO")
 }
 
 fn extrair_exe(f: &Ferramentas, arquivo: &Path, destino: &Path) -> Result<()> {
     let mut erros = Vec::new();
     if let Some(s) = &f.sete_zip {
-        match tipo_7z(s, arquivo) {
-            // um PE comum: o 7-Zip "abriria" só as seções do programa
-            Some(t) if t != "PE" && t != "COFF" && t != "TE" => {
+        // Num PE comum o 7-Zip "abriria" só as seções do programa; só vale
+        // abrir direto quando ele enxerga um compactado de verdade.
+        match tipos_7z(s, arquivo).iter().any(|t| !so_programa(t)) {
+            true => {
                 match rodar(&mut sete_x(s, arquivo, destino)) {
                     Ok(()) => return Ok(()),
                     Err(e) => erros.push(format!("7z: {e}")),
@@ -255,6 +267,11 @@ fn extrair_exe(f: &Ferramentas, arquivo: &Path, destino: &Path) -> Result<()> {
     bail!("{}", erros.join("; "))
 }
 
+fn comeca_com(p: &Path, assinatura: &[u8]) -> bool {
+    let mut b = vec![0u8; assinatura.len()];
+    File::open(p).and_then(|mut f| f.read_exact(&mut b)).is_ok() && b == assinatura
+}
+
 /// Do que a procura de embutidos soltou, fica só o que dá para abrir. Sai o
 /// próprio programa (quase do tamanho do original), que abriria em círculo.
 fn manter_embutidos(original: &Path, destino: &Path) -> usize {
@@ -263,9 +280,9 @@ fn manter_embutidos(original: &Path, destino: &Path) -> usize {
     for e in std::fs::read_dir(destino).into_iter().flatten().flatten() {
         let p = e.path();
         let len = e.metadata().map(|m| m.len()).unwrap_or(0);
-        let util = e.file_type().map(|t| t.is_file()).unwrap_or(false)
-            && len * 10 < tam * 9
-            && identificar(&p).is_some();
+        // o próprio programa sai como um PE quase do tamanho do original
+        let o_programa = len * 10 >= tam * 9 && comeca_com(&p, b"MZ");
+        let util = e.file_type().map(|t| t.is_file()).unwrap_or(false) && !o_programa && identificar(&p).is_some();
         if util {
             ficaram += 1;
         } else if p.is_dir() {

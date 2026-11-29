@@ -384,12 +384,20 @@ impl Inf {
     }
 
     fn arquivos_referenciados(&self) -> Vec<String> {
-        let mut discos: HashMap<String, String> = HashMap::new();
+        // diskid = descrição, [arquivo-marca ou .cab], [não usado], [caminho], ...
+        // Quando o segundo campo é um .cab (Epson e outros), os arquivos desse
+        // disco estão dentro dele: o pacote guarda o .cab, não os arquivos soltos.
+        let mut discos: HashMap<String, (String, Option<String>)> = HashMap::new();
         for sec in self.secoes_da_familia("sourcedisksnames") {
             for l in self.secao(&sec) {
                 let Some(id) = &l.chave else { continue };
                 let caminho = l.valores.get(3).map(|v| self.expandir(v)).unwrap_or_default();
-                discos.entry(id.trim().to_string()).or_insert(caminho);
+                let cab = l
+                    .valores
+                    .get(1)
+                    .map(|v| self.expandir(v).trim().to_string())
+                    .filter(|v| v.to_ascii_lowercase().ends_with(".cab"));
+                discos.entry(id.trim().to_string()).or_insert((caminho, cab));
             }
         }
         let mut out = Vec::new();
@@ -407,8 +415,12 @@ impl Inf {
                         None => continue,
                     },
                 };
-                let base = discos.get(disco.trim()).cloned().unwrap_or_default();
-                if let Some(c) = normalizar_caminho(&[&base, &subdir, &nome]) {
+                let (base, cab) = discos.get(disco.trim()).cloned().unwrap_or_default();
+                let c = match &cab {
+                    Some(cab) => normalizar_caminho(&[&base, cab]),
+                    None => normalizar_caminho(&[&base, &subdir, &nome]),
+                };
+                if let Some(c) = c {
                     if vistos.insert(c.to_ascii_lowercase()) {
                         out.push(c);
                     }
@@ -498,5 +510,14 @@ DISCO="Disco 1"
     fn recusa_caminho_para_fora() {
         assert_eq!(normalizar_caminho(&["\\x64", "..", "a.dll"]), None);
         assert_eq!(normalizar_caminho(&["", "", "a.dll"]).as_deref(), Some("a.dll"));
+    }
+
+    #[test]
+    fn arquivos_dentro_de_cab() {
+        let txt = "[Version]\nClass=Printer\nCatalogFile=E_WF1YOE.CAT\n\n\
+[SourceDisksNames]\n1=%L%,,\n2=%L%,E_WF1YOE.CAB,\n3=%L%,E_WL0YNE.CAB,\n\n\
+[SourceDisksFiles]\nE_WF1YOE.CAT=1\nE_YLMBYOE.DLL=2\nE_FJBYOE.DLL=2\nE_WLANG.DLL=3\n\n[Strings]\nL=\"EPSON\"\n";
+        let info = Inf::parse(txt).info_driver();
+        assert_eq!(info.arquivos, vec!["E_WF1YOE.CAT", "E_WF1YOE.CAB", "E_WL0YNE.CAB"]);
     }
 }

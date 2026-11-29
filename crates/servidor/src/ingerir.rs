@@ -213,6 +213,26 @@ fn ingerir_em(
     Ok(rel)
 }
 
+/// `pasta/arq.dll` -> `pasta/arq.dl_`; `arq.e` -> `arq.e_`; `arq` -> `arq._`.
+fn nome_compactado(rel: &str) -> String {
+    let (dir, nome) = rel.rsplit_once('/').map(|(d, n)| (format!("{d}/"), n)).unwrap_or((String::new(), rel));
+    let novo = match nome.rsplit_once('.') {
+        Some((base, ext)) if ext.len() >= 3 => format!("{base}.{}_", &ext[..ext.len() - 1]),
+        Some((base, ext)) => format!("{base}.{ext}_"),
+        None => format!("{nome}._"),
+    };
+    format!("{dir}{novo}")
+}
+
+#[cfg(test)]
+#[test]
+fn nomes_compactados() {
+    assert_eq!(nome_compactado("epset64.dll"), "epset64.dl_");
+    assert_eq!(nome_compactado("arm64/e_jc1yoe.dcx"), "arm64/e_jc1yoe.dc_");
+    assert_eq!(nome_compactado("a.e"), "a.e_");
+    assert_eq!(nome_compactado("leiame"), "leiame._");
+}
+
 /// Lista recursiva dos arquivos da pasta: caminho relativo em minúsculas ->
 /// (caminho relativo real, caminho absoluto). O INF não diferencia
 /// maiúsculas, o Linux sim.
@@ -306,7 +326,10 @@ fn processar_pasta(
             }
         } else {
             for a in &info.arquivos {
-                if !adicionar(&a.to_lowercase(), &mut escolhidos) {
+                let a_min = a.to_lowercase();
+                // O Windows também aceita a versão compactada do arquivo, com
+                // `_` no fim da extensão (EPSET64.DLL -> EPSET64.DL_).
+                if !adicionar(&a_min, &mut escolhidos) && !adicionar(&nome_compactado(&a_min), &mut escolhidos) {
                     faltando.push(a.clone());
                 }
             }
