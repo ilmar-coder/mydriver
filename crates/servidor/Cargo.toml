@@ -1,0 +1,45 @@
+[package]
+name = "mydriver-servidor"
+description = "Biblioteca de drivers de impressora: indexa, cataloga e serve drivers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "mydriver_servidor"
+path = "src/lib.rs"
+
+[[bin]]
+name = "mydriver-servidor"
+path = "src/main.rs"
+
+[dependencies]
+mydriver-comum = { path = "../comum" }
+mydriver-atualizacao = { path = "../atualizacao" }
+anyhow = "1"
+axum = "0.8"
+chrono = "0.4"
+clap = { version = "4", features = ["derive"] }
+cms = "0.2"
+der = "0.7"
+encoding_rs = "0.8"
+futures-util = "0.3"
+hex = "0.4"
+rand = "0.8"
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+strsim = "0.11"
+tokio = { version = "1", features = ["full"] }
+toml = "0.8"
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["fs", "trace"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+walkdir = "2"
+x509-cert = "0.2"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+tempfile = "3"

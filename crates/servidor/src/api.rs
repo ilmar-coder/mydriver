@@ -1,0 +1,386 @@
+//! API HTTP (axum) e painel web.
+//!
+//! Leitura (busca, manifesto, download) exige token de técnico ou admin.
+//! Envio, fila e remoção exigem o token de admin.
+//! O token vai em `Authorization: Bearer <token>` ou `?token=` (links do navegador).
+
+use crate::{busca, db, fila, Ambiente};
+use axum::{
+    body::Body,
+    extract::{DefaultBodyLimit, Path as CaminhoUrl, Query, Request, State},
+    http::{header, HeaderMap, StatusCode},
+    middleware::{self, Next},
+    response::{Html, IntoResponse, Response},
+    routing::{delete, get, post},
+    Json, Router,
+};
+use mydriver_comum::{PedidoBusca, RespostaBusca};
+use futures_util::StreamExt;
+use rusqlite::Connection;
+use serde::Deserialize;
+use std::io::Write;
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use tokio::io::AsyncWriteExt;
+use tower::ServiceExt;
+
+pub struct Estado {
+    pub amb: Arc<Ambiente>,
+    pub conn: Mutex<Connection>,
+}
+
+pub struct ErroApi(StatusCode, String);
+
+impl IntoResponse for ErroApi {
+    fn into_response(self) -> Response {
+        (self.0, Json(serde_json::json!({ "erro": self.1 }))).into_response()
+    }
+}
+
+impl From<anyhow::Error> for ErroApi {
+    fn from(e: anyhow::Error) -> Self {
+        tracing::warn!("api: {e:#}");
+        ErroApi(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}"))
+    }
+}
+
+impl From<rusqlite::Error> for ErroApi {
+    fn from(e: rusqlite::Error) -> Self {
+        anyhow::Error::from(e).into()
+    }
+}
+
+fn nao_achado(msg: &str) -> ErroApi {
+    ErroApi(StatusCode::NOT_FOUND, msg.into())
+}
+fn invalido(msg: &str) -> ErroApi {
+    ErroApi(StatusCode::BAD_REQUEST, msg.into())
+}
+
+type R<T> = Result<T, ErroApi>;
+
+// ------------------------------------------------------------------ autenticação
+
+#[derive(PartialEq, PartialOrd)]
+enum Nivel {
+    Nenhum,
+    Tecnico,
+    Admin,
+}
+
+fn iguais(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+fn token_do_pedido(req: &Request) -> Option<String> {
+    if let Some(v) = req.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) {
+        if let Some(t) = v.strip_prefix("Bearer ") {
+            return Some(t.trim().to_string());
+        }
+    }
+    req.uri().query().and_then(|q| {
+        q.split('&').find_map(|p| p.strip_prefix("token=").map(|t| t.to_string()))
+    })
+}
+
+fn nivel(e: &Estado, req: &Request) -> Nivel {
+    let Some(t) = token_do_pedido(req) else { return Nivel::Nenhum };
+    let tokens = &e.amb.cfg.tokens;
+    if !tokens.admin.is_empty() && iguais(&t, &tokens.admin) {
+        return Nivel::Admin;
+    }
+    if tokens.tecnicos.iter().any(|x| !x.is_empty() && iguais(&t, x)) {
+        return Nivel::Tecnico;
+    }
+    Nivel::Nenhum
+}
+
+async fn exigir_tecnico(State(e): State<Arc<Estado>>, req: Request, next: Next) -> Response {
+    if nivel(&e, &req) >= Nivel::Tecnico {
+        next.run(req).await
+    } else {
+        ErroApi(StatusCode::UNAUTHORIZED, "token inválido".into()).into_response()
+    }
+}
+
+async fn exigir_admin(State(e): State<Arc<Estado>>, req: Request, next: Next) -> Response {
+    if nivel(&e, &req) >= Nivel::Admin {
+        next.run(req).await
+    } else {
+        ErroApi(StatusCode::UNAUTHORIZED, "precisa do token de admin".into()).into_response()
+    }
+}
+
+// ------------------------------------------------------------------ rotas
+
+pub fn rotas(estado: Arc<Estado>) -> Router {
+    let leitura = Router::new()
+        .route("/api/v1/estatisticas", get(estatisticas))
+        .route("/api/v1/buscar", post(buscar))
+        .route("/api/v1/modelos", get(modelos))
+        .route("/api/v1/pacotes/{id}", get(pacote))
+        .route("/api/v1/pacotes/{id}/zip", get(pacote_zip))
+        .route("/api/v1/arquivos/{sha}", get(arquivo))
+        .route("/api/v1/nao-encontrado", post(registrar_nao_encontrado))
+        .route_layer(middleware::from_fn_with_state(estado.clone(), exigir_tecnico));
+
+    let admin = Router::new()
+        .route("/api/v1/ingestoes", get(ingestoes))
+        .route("/api/v1/nao-encontrados", get(nao_encontrados))
+        .route("/api/v1/pacotes/{id}", delete(remover_pacote))
+        .route("/api/v1/envio/{lote}", post(envio_arquivo))
+        .route("/api/v1/envio/{lote}/concluir", post(envio_concluir))
+        .layer(DefaultBodyLimit::disable())
+        .route_layer(middleware::from_fn_with_state(estado.clone(), exigir_admin));
+
+    Router::new()
+        .route("/", get(painel))
+        .route("/api/v1/versao", get(versao))
+        .merge(leitura)
+        .merge(admin)
+        .layer(tower_http::trace::TraceLayer::new_for_http())
+        .with_state(estado)
+}
+
+async fn painel() -> Html<&'static str> {
+    Html(include_str!("painel.html"))
+}
+
+async fn versao() -> Json<serde_json::Value> {
+    Json(serde_json::json!({ "servidor": crate::VERSAO, "api": 1 }))
+}
+
+async fn estatisticas(State(e): State<Arc<Estado>>) -> R<Json<db::Estatisticas>> {
+    let conn = e.conn.lock().unwrap();
+    Ok(Json(db::estatisticas(&conn)?))
+}
+
+async fn buscar(State(e): State<Arc<Estado>>, Json(p): Json<PedidoBusca>) -> R<Json<RespostaBusca>> {
+    let conn = e.conn.lock().unwrap();
+    Ok(Json(busca::buscar(&conn, &p)?))
+}
+
+#[derive(Deserialize)]
+struct ConsultaTexto {
+    q: String,
+    limite: Option<usize>,
+}
+
+async fn modelos(State(e): State<Arc<Estado>>, Query(c): Query<ConsultaTexto>) -> R<Json<Vec<db::ResultadoTexto>>> {
+    let conn = e.conn.lock().unwrap();
+    Ok(Json(db::buscar_texto(&conn, &c.q, c.limite.unwrap_or(100))?))
+}
+
+fn id_valido(id: &str) -> bool {
+    id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+async fn pacote(State(e): State<Arc<Estado>>, CaminhoUrl(id): CaminhoUrl<String>) -> R<Response> {
+    if !id_valido(&id) {
+        return Err(invalido("id inválido"));
+    }
+    let conn = e.conn.lock().unwrap();
+    match db::manifesto(&conn, &id)? {
+        Some(m) => Ok(Json(m).into_response()),
+        None => Err(nao_achado("pacote não encontrado")),
+    }
+}
+
+async fn servir_arquivo(caminho: PathBuf, req: Request, tipo: &str, nome: Option<String>) -> Response {
+    let resp = tower_http::services::ServeFile::new_with_mime(&caminho, &tipo.parse().unwrap())
+        .oneshot(req)
+        .await;
+    match resp {
+        Ok(r) => {
+            let mut r = r.map(Body::new);
+            if let Some(n) = nome {
+                if let Ok(v) = format!("attachment; filename=\"{n}\"").parse() {
+                    r.headers_mut().insert(header::CONTENT_DISPOSITION, v);
+                }
+            }
+            r
+        }
+        Err(e) => match e {},
+    }
+}
+
+async fn arquivo(State(e): State<Arc<Estado>>, CaminhoUrl(sha): CaminhoUrl<String>, req: Request) -> R<Response> {
+    if !id_valido(&sha) {
+        return Err(invalido("sha256 inválido"));
+    }
+    let sha = sha.to_ascii_lowercase();
+    let p = e.amb.dirs.blob(&sha);
+    if !p.exists() {
+        return Err(nao_achado("arquivo não encontrado"));
+    }
+    Ok(servir_arquivo(p, req, "application/octet-stream", None).await)
+}
+
+fn nome_seguro(s: &str) -> String {
+    let n: String = s
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '_' })
+        .collect();
+    n.trim_matches('_').chars().take(80).collect()
+}
+
+async fn pacote_zip(State(e): State<Arc<Estado>>, CaminhoUrl(id): CaminhoUrl<String>, req: Request) -> R<Response> {
+    if !id_valido(&id) {
+        return Err(invalido("id inválido"));
+    }
+    let m = {
+        let conn = e.conn.lock().unwrap();
+        db::manifesto(&conn, &id)?.ok_or_else(|| nao_achado("pacote não encontrado"))?
+    };
+    let destino = e.amb.dirs.cache.join(format!("{id}.zip"));
+    if !destino.exists() {
+        let amb = e.amb.clone();
+        let destino2 = destino.clone();
+        let m2 = m.clone();
+        tokio::task::spawn_blocking(move || montar_zip(&amb, &m2, &destino2))
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))??;
+    }
+    let modelo = m.modelos.first().map(|x| x.nome.as_str()).unwrap_or("driver");
+    let nome = format!("{}-{}-{}.zip", nome_seguro(&m.fabricante), nome_seguro(modelo), &id[..10]);
+    Ok(servir_arquivo(destino, req, "application/zip", Some(nome)).await)
+}
+
+fn montar_zip(amb: &Ambiente, m: &mydriver_comum::ManifestoPacote, destino: &Path) -> anyhow::Result<()> {
+    use zip::write::SimpleFileOptions;
+    let tmp = destino.with_extension(format!("tmp{}", std::process::id()));
+    let f = std::fs::File::create(&tmp)?;
+    let mut z = zip::ZipWriter::new(f);
+    for a in &m.arquivos {
+        let op = SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated)
+            .compression_level(Some(3))
+            .large_file(a.tamanho >= u32::MAX as u64);
+        z.start_file(a.caminho.as_str(), op)?;
+        let mut src = std::fs::File::open(amb.dirs.blob(&a.sha256))?;
+        std::io::copy(&mut src, &mut z)?;
+    }
+    // manifesto junto, para conferência manual
+    z.start_file("mydriver-manifesto.json", SimpleFileOptions::default())?;
+    z.write_all(serde_json::to_string_pretty(m)?.as_bytes())?;
+    z.finish()?;
+    std::fs::rename(&tmp, destino)?;
+    Ok(())
+}
+
+async fn registrar_nao_encontrado(State(e): State<Arc<Estado>>, Json(v): Json<serde_json::Value>) -> R<StatusCode> {
+    if v.to_string().len() > 64 * 1024 {
+        return Err(invalido("grande demais"));
+    }
+    let conn = e.conn.lock().unwrap();
+    db::registrar_nao_encontrado(&conn, &v)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn nao_encontrados(State(e): State<Arc<Estado>>) -> R<Json<Vec<serde_json::Value>>> {
+    let conn = e.conn.lock().unwrap();
+    Ok(Json(db::listar_nao_encontrados(&conn, 500)?))
+}
+
+async fn ingestoes(State(e): State<Arc<Estado>>) -> R<Json<Vec<db::Ingestao>>> {
+    let conn = e.conn.lock().unwrap();
+    Ok(Json(db::listar_ingestoes(&conn, 100)?))
+}
+
+async fn remover_pacote(State(e): State<Arc<Estado>>, CaminhoUrl(id): CaminhoUrl<String>) -> R<StatusCode> {
+    if !id_valido(&id) {
+        return Err(invalido("id inválido"));
+    }
+    let conn = e.conn.lock().unwrap();
+    if db::remover_pacote(&conn, &id)? {
+        let _ = std::fs::remove_file(e.amb.dirs.cache.join(format!("{id}.zip")));
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(nao_achado("pacote não encontrado"))
+    }
+}
+
+// ------------------------------------------------------------------ envio pelo navegador
+
+fn lote_valido(l: &str) -> bool {
+    !l.is_empty() && l.len() <= 64 && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Caminho relativo seguro (sem `..`, sem raiz).
+fn relativo_seguro(s: &str) -> Option<PathBuf> {
+    let p = Path::new(s);
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::Normal(x) => out.push(x),
+            Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    if out.as_os_str().is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+#[derive(Deserialize)]
+struct ConsultaEnvio {
+    caminho: Option<String>,
+    nome: Option<String>,
+}
+
+/// Recebe um arquivo (corpo bruto) dentro do lote `entrada/.lote-<lote>/`.
+async fn envio_arquivo(
+    State(e): State<Arc<Estado>>,
+    CaminhoUrl(lote): CaminhoUrl<String>,
+    Query(c): Query<ConsultaEnvio>,
+    _h: HeaderMap,
+    corpo: Body,
+) -> R<StatusCode> {
+    if !lote_valido(&lote) {
+        return Err(invalido("lote inválido"));
+    }
+    let rel = c.caminho.as_deref().and_then(relativo_seguro).ok_or_else(|| invalido("caminho inválido"))?;
+    let dir_lote = e.amb.dirs.entrada.join(format!(".lote-{lote}"));
+    let destino = dir_lote.join(&rel);
+    if let Some(p) = destino.parent() {
+        tokio::fs::create_dir_all(p).await.map_err(anyhow::Error::from)?;
+    }
+    let tmp = destino.with_file_name(format!(
+        ".{}.parcial",
+        destino.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
+    ));
+    let mut f = tokio::fs::File::create(&tmp).await.map_err(anyhow::Error::from)?;
+    let mut fluxo = corpo.into_data_stream();
+    while let Some(pedaco) = fluxo.next().await {
+        let pedaco = pedaco.map_err(|e| invalido(&format!("envio interrompido: {e}")))?;
+        f.write_all(&pedaco).await.map_err(anyhow::Error::from)?;
+    }
+    f.flush().await.map_err(anyhow::Error::from)?;
+    drop(f);
+    tokio::fs::rename(&tmp, &destino).await.map_err(anyhow::Error::from)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Fecha o lote: vira `entrada/<nome>` e entra na fila.
+async fn envio_concluir(
+    State(e): State<Arc<Estado>>,
+    CaminhoUrl(lote): CaminhoUrl<String>,
+    Query(c): Query<ConsultaEnvio>,
+) -> R<Json<serde_json::Value>> {
+    if !lote_valido(&lote) {
+        return Err(invalido("lote inválido"));
+    }
+    let dir_lote = e.amb.dirs.entrada.join(format!(".lote-{lote}"));
+    if !dir_lote.is_dir() {
+        return Err(nao_achado("lote não encontrado"));
+    }
+    let nome = nome_seguro(c.nome.as_deref().unwrap_or(&lote));
+    let nome = if nome.is_empty() || nome.starts_with('.') { lote.clone() } else { nome };
+    let destino = fila::nome_livre(&e.amb.dirs.entrada, &nome);
+    std::fs::rename(&dir_lote, &destino).map_err(anyhow::Error::from)?;
+    let conn = e.conn.lock().unwrap();
+    let id = db::enfileirar(&conn, &destino.display().to_string())?;
+    Ok(Json(serde_json::json!({ "ingestao": id, "pasta": destino.display().to_string() })))
+}

@@ -1,0 +1,138 @@
+name: build
+
+# Todo push compila e testa. Uma tag vX.Y.Z (criada por scripts/nova-versao.sh)
+# publica a Release; o app e o servidor se atualizam a partir dela.
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  versao:
+    runs-on: ubuntu-latest
+    outputs:
+      versao: ${{ steps.v.outputs.versao }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        run: |
+          V=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          echo "versao=$V" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" == refs/tags/v* && "${GITHUB_REF#refs/tags/v}" != "$V" ]]; then
+            echo "::error::A tag ${GITHUB_REF#refs/tags/} não bate com a versão $V do Cargo.toml"; exit 1
+          fi
+
+  linux:
+    needs: versao
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Dependências
+        run: |
+          sudo apt-get -o Acquire::Retries=5 update || true
+          sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends libxkbcommon-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev \
+            || echo "::warning::Pacotes de desenvolvimento não instalados; seguindo sem eles"
+      - run: cargo test -p mydriver-comum -p mydriver-atualizacao -p mydriver-servidor
+      - run: cargo build --release -p mydriver -p mydriver-servidor
+      - name: RPM e binários
+        run: |
+          cargo install cargo-generate-rpm --locked
+          cargo generate-rpm -p crates/app
+          mkdir -p dist
+          cp target/generate-rpm/*.rpm dist/
+          cp target/release/mydriver dist/mydriver-linux-x86_64
+          cp target/release/mydriver-servidor dist/mydriver-servidor-linux-x86_64
+          ls -la dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/*
+
+  servidor-raspberry:
+    needs: versao
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test -p mydriver-servidor
+      - run: cargo build --release -p mydriver-servidor
+      - run: |
+          mkdir -p dist && cp target/release/mydriver-servidor dist/mydriver-servidor-linux-arm64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: raspberry
+          path: dist/*
+
+  windows:
+    needs: versao
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        include:
+          - alvo: x86_64-pc-windows-msvc
+            nome: MyDriver-windows-x64.exe
+          - alvo: i686-pc-windows-msvc
+            nome: MyDriver-windows-x86.exe
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.alvo }}
+      - run: cargo test -p mydriver-comum -p mydriver-atualizacao
+      - run: cargo build --release -p mydriver --target ${{ matrix.alvo }}
+      - shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target/${{ matrix.alvo }}/release/mydriver.exe dist/${{ matrix.nome }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-${{ matrix.alvo }}
+          path: dist/*
+
+  macos:
+    needs: versao
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - run: cargo test -p mydriver-comum -p mydriver-atualizacao
+      - run: ./scripts/empacotar-macos.sh
+      - run: |
+          mkdir -p dist && ditto -c -k --keepParent target/MyDriver.app dist/MyDriver-macos-universal.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/*
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [versao, linux, servidor-raspberry, windows, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Notas da versão (do CHANGELOG.md)
+        run: |
+          V=${{ needs.versao.outputs.versao }}
+          awk -v v="$V" '$0 ~ "^## \\[" v "\\]" {f=1; next} /^## \[/ {if (f) exit} f' CHANGELOG.md > notas.md
+          cat packaging/notas-download.md >> notas.md
+          cat notas.md
+          (cd dist && sha256sum * > SHA256SUMS.txt)
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          body_path: notas.md

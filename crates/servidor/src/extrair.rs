@@ -1,0 +1,316 @@
+//! Abre instaladores e arquivos compactados (`.zip`, `.rar`, `.7z`, `.cab`,
+//! `.msi`, `.exe` autoextraíveis, Inno Setup, InstallShield, `.tar.gz`, `.iso`).
+//!
+//! Nada é executado: os `.exe` só são *desempacotados*. O `.zip` é aberto
+//! em Rust puro; o resto usa ferramentas livres instaladas no sistema
+//! (7-Zip, bsdtar, unar, innoextract, unshield), cada uma com tempo limite.
+
+use anyhow::{anyhow, bail, Context, Result};
+use std::fs::File;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+const TEMPO_LIMITE: Duration = Duration::from_secs(30 * 60);
+
+#[derive(Debug, Clone, Default)]
+pub struct Ferramentas {
+    pub sete_zip: Option<PathBuf>,
+    pub bsdtar: Option<PathBuf>,
+    pub unar: Option<PathBuf>,
+    pub innoextract: Option<PathBuf>,
+    pub unshield: Option<PathBuf>,
+}
+
+fn procurar(nomes: &[&str]) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path) {
+        for n in nomes {
+            let p = dir.join(n);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+impl Ferramentas {
+    pub fn detectar() -> Ferramentas {
+        Ferramentas {
+            sete_zip: procurar(&["7zz", "7z", "7za"]),
+            bsdtar: procurar(&["bsdtar"]),
+            unar: procurar(&["unar"]),
+            innoextract: procurar(&["innoextract"]),
+            unshield: procurar(&["unshield"]),
+        }
+    }
+
+    pub fn relatorio(&self) -> Vec<(&'static str, Option<&PathBuf>, &'static str)> {
+        vec![
+            ("7-Zip", self.sete_zip.as_ref(), "rar/7z/cab/msi/exe autoextraível/iso  (apt install 7zip)"),
+            ("bsdtar", self.bsdtar.as_ref(), "tar/gz/cab/iso  (apt install libarchive-tools)"),
+            ("unar", self.unar.as_ref(), "rar e instaladores diversos  (apt install unar)"),
+            ("innoextract", self.innoextract.as_ref(), "instaladores Inno Setup  (apt install innoextract)"),
+            ("unshield", self.unshield.as_ref(), "cabs InstallShield  (apt install unshield)"),
+        ]
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tipo {
+    Zip,
+    Rar,
+    SeteZ,
+    Cab,
+    InstallShield,
+    Msi,
+    Exe,
+    Gzip,
+    Tar,
+    Iso,
+}
+
+const EXTENSOES: &[&str] = &[
+    "zip", "rar", "7z", "cab", "msi", "exe", "gz", "tgz", "tar", "iso", "bz2", "xz",
+];
+
+/// Diz se vale a pena tentar abrir o arquivo (pela extensão e pelos bytes iniciais).
+pub fn identificar(p: &Path) -> Option<Tipo> {
+    let ext = p.extension()?.to_str()?.to_ascii_lowercase();
+    if !EXTENSOES.contains(&ext.as_str()) {
+        return None;
+    }
+    let mut cab = [0u8; 8];
+    let mut f = File::open(p).ok()?;
+    let n = f.read(&mut cab).ok()?;
+    let c = &cab[..n];
+    if c.starts_with(b"PK\x03\x04") || c.starts_with(b"PK\x05\x06") {
+        return Some(if ext == "exe" { Tipo::Exe } else { Tipo::Zip });
+    }
+    if c.starts_with(b"Rar!\x1a\x07") {
+        return Some(Tipo::Rar);
+    }
+    if c.starts_with(&[0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C]) {
+        return Some(Tipo::SeteZ);
+    }
+    if c.starts_with(b"MSCF") {
+        return Some(Tipo::Cab);
+    }
+    if c.starts_with(b"ISc(") {
+        return Some(Tipo::InstallShield);
+    }
+    if c.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) && ext == "msi" {
+        return Some(Tipo::Msi);
+    }
+    if c.starts_with(b"MZ") && ext == "exe" {
+        return Some(Tipo::Exe);
+    }
+    if c.starts_with(&[0x1F, 0x8B]) || c.starts_with(b"BZh") || c.starts_with(&[0xFD, b'7', b'z', b'X', b'Z']) {
+        return Some(Tipo::Gzip);
+    }
+    if ext == "tar" {
+        return Some(Tipo::Tar);
+    }
+    if ext == "iso" {
+        return Some(Tipo::Iso);
+    }
+    None
+}
+
+/// Extrai `arquivo` para `destino` (criado aqui). Devolve os bytes extraídos.
+/// `limite` é o máximo de bytes que a extração pode ocupar.
+pub fn extrair(f: &Ferramentas, arquivo: &Path, destino: &Path, limite: u64) -> Result<u64> {
+    let tipo = identificar(arquivo).ok_or_else(|| anyhow!("tipo não reconhecido"))?;
+    std::fs::create_dir_all(destino)?;
+    let resultado = match tipo {
+        Tipo::Zip => extrair_zip(arquivo, destino, limite).or_else(|e| {
+            limpar(destino);
+            externo_geral(f, arquivo, destino).map_err(|e2| anyhow!("{e}; {e2}"))
+        }),
+        Tipo::InstallShield => match &f.unshield {
+            Some(u) => rodar(Command::new(u).arg("-d").arg(destino).arg("x").arg(arquivo)),
+            None => Err(anyhow!("instale o unshield para abrir cabs InstallShield")),
+        },
+        Tipo::Exe => extrair_exe(f, arquivo, destino),
+        _ => externo_geral(f, arquivo, destino),
+    };
+    if let Err(e) = resultado {
+        limpar(destino);
+        return Err(e);
+    }
+    remover_links(destino);
+    let total = tamanho_pasta(destino);
+    if total == 0 {
+        limpar(destino);
+        bail!("nada extraído");
+    }
+    if total > limite {
+        limpar(destino);
+        bail!("extração passou do limite ({} MB)", total / 1_000_000);
+    }
+    Ok(total)
+}
+
+fn limpar(destino: &Path) {
+    let _ = std::fs::remove_dir_all(destino);
+    let _ = std::fs::create_dir_all(destino);
+}
+
+fn extrair_zip(arquivo: &Path, destino: &Path, limite: u64) -> Result<()> {
+    let mut z = zip::ZipArchive::new(File::open(arquivo)?)?;
+    let mut total = 0u64;
+    for i in 0..z.len() {
+        let mut e = z.by_index(i)?;
+        if e.encrypted() {
+            bail!("zip com senha");
+        }
+        let Some(rel) = e.enclosed_name() else { continue };
+        let alvo = destino.join(rel);
+        if e.is_dir() {
+            std::fs::create_dir_all(&alvo)?;
+            continue;
+        }
+        if e.is_symlink() {
+            continue;
+        }
+        if let Some(p) = alvo.parent() {
+            std::fs::create_dir_all(p)?;
+        }
+        let mut out = File::create(&alvo)?;
+        let mut leitor = (&mut e).take(limite.saturating_sub(total) + 1);
+        let n = std::io::copy(&mut leitor, &mut out)?;
+        total += n;
+        if total > limite {
+            bail!("zip passou do limite de extração");
+        }
+    }
+    Ok(())
+}
+
+fn tipo_7z(sete: &Path, arquivo: &Path) -> Option<String> {
+    let out = Command::new(sete)
+        .args(["l", "-slt", "-pmydriver", "-bd"])
+        .arg(arquivo)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let txt = String::from_utf8_lossy(&out.stdout);
+    // o primeiro "Type = " descreve o arquivo aberto
+    txt.lines().find_map(|l| l.strip_prefix("Type = ").map(|t| t.trim().to_string()))
+}
+
+fn extrair_exe(f: &Ferramentas, arquivo: &Path, destino: &Path) -> Result<()> {
+    let mut erros = Vec::new();
+    if let Some(s) = &f.sete_zip {
+        match tipo_7z(s, arquivo) {
+            // um PE comum: o 7-Zip "abriria" só as seções do programa
+            Some(t) if t != "PE" && t != "COFF" && t != "TE" => {
+                match rodar(&mut sete_x(s, arquivo, destino)) {
+                    Ok(()) => return Ok(()),
+                    Err(e) => erros.push(format!("7z: {e}")),
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(i) = &f.innoextract {
+        limpar(destino);
+        match rodar(Command::new(i).args(["--silent", "--output-dir"]).arg(destino).arg(arquivo)) {
+            Ok(()) => return Ok(()),
+            Err(e) => erros.push(format!("innoextract: {e}")),
+        }
+    }
+    if let Some(u) = &f.unar {
+        limpar(destino);
+        match rodar(Command::new(u).args(["-q", "-f", "-p", "mydriver", "-o"]).arg(destino).arg(arquivo)) {
+            Ok(()) => return Ok(()),
+            Err(e) => erros.push(format!("unar: {e}")),
+        }
+    }
+    if erros.is_empty() {
+        bail!("executável comum (não é instalador desempacotável)");
+    }
+    bail!("{}", erros.join("; "))
+}
+
+fn sete_x(s: &Path, arquivo: &Path, destino: &Path) -> Command {
+    let mut c = Command::new(s);
+    c.args(["x", "-y", "-bd", "-pmydriver"]).arg(format!("-o{}", destino.display())).arg(arquivo);
+    c
+}
+
+fn externo_geral(f: &Ferramentas, arquivo: &Path, destino: &Path) -> Result<()> {
+    let mut erros = Vec::new();
+    if let Some(s) = &f.sete_zip {
+        match rodar(&mut sete_x(s, arquivo, destino)) {
+            Ok(()) => return Ok(()),
+            Err(e) => erros.push(format!("7z: {e}")),
+        }
+    }
+    if let Some(b) = &f.bsdtar {
+        limpar(destino);
+        match rodar(Command::new(b).arg("-xf").arg(arquivo).arg("-C").arg(destino)) {
+            Ok(()) => return Ok(()),
+            Err(e) => erros.push(format!("bsdtar: {e}")),
+        }
+    }
+    if let Some(u) = &f.unar {
+        limpar(destino);
+        match rodar(Command::new(u).args(["-q", "-f", "-p", "mydriver", "-o"]).arg(destino).arg(arquivo)) {
+            Ok(()) => return Ok(()),
+            Err(e) => erros.push(format!("unar: {e}")),
+        }
+    }
+    if erros.is_empty() {
+        bail!("nenhuma ferramenta de extração instalada (rode `mydriver ferramentas`)");
+    }
+    bail!("{}", erros.join("; "))
+}
+
+/// Roda um comando sem entrada (nunca fica esperando senha) e com tempo limite.
+fn rodar(c: &mut Command) -> Result<()> {
+    let mut filho = c
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("falha ao iniciar ferramenta")?;
+    let inicio = Instant::now();
+    loop {
+        if let Some(st) = filho.try_wait()? {
+            if st.success() {
+                return Ok(());
+            }
+            bail!("saiu com {st}");
+        }
+        if inicio.elapsed() > TEMPO_LIMITE {
+            let _ = filho.kill();
+            let _ = filho.wait();
+            bail!("tempo limite");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Apaga links simbólicos criados pela extração (podem apontar para fora).
+fn remover_links(dir: &Path) {
+    for e in walkdir::WalkDir::new(dir).follow_links(false).into_iter().flatten() {
+        if e.path_is_symlink() {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
+pub fn tamanho_pasta(dir: &Path) -> u64 {
+    walkdir::WalkDir::new(dir)
+        .follow_links(false)
+        .into_iter()
+        .flatten()
+        .filter(|e| e.file_type().is_file())
+        .filter_map(|e| e.metadata().ok())
+        .map(|m| m.len())
+        .sum()
+}

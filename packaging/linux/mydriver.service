@@ -1,0 +1,21 @@
+[Unit]
+Description=MyDriver - biblioteca de drivers de impressora
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=mydriver
+Group=mydriver
+Environment=MYDRIVER_CONFIG=/etc/mydriver/servidor.toml
+ExecStart=/usr/bin/env mydriver-servidor servir
+Restart=on-failure
+RestartSec=5
+# o Raspberry roda outros projetos: a indexação fica em segundo plano
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=true
+ProtectSystem=full
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

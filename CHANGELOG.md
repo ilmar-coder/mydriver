@@ -1,0 +1,24 @@
+# Histórico de versões
+
+Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) · versões [SemVer](https://semver.org/lang/pt-BR/).
+Anote as mudanças em **Não lançado**; o `scripts/nova-versao.sh` transforma essa seção na versão nova.
+
+## [Não lançado]
+
+## [0.1.0] - 2026-11-28
+
+### Servidor (biblioteca de drivers)
+- Ingestão de pastas e de `.zip`, `.rar`, `.7z`, `.cab`, `.msi`, `.exe` autoextraíveis, Inno Setup e InstallShield, inclusive compactado dentro de compactado.
+- Leitura dos `.inf` (UTF-16/UTF-8/ANSI): fabricante, modelos, Hardware IDs, versão, arquitetura e arquivos usados pelo driver.
+- Guarda só os arquivos que o driver usa, sem duplicar (SHA-256); descarta manuais, utilitários e instaladores.
+- Identifica a assinatura do catálogo `.cat` (WHQL da Microsoft ou fabricante).
+- Busca por Hardware ID, Device ID IEEE 1284 (impressoras de rede), nome do modelo e driver universal.
+- API HTTP com tokens de técnico e de admin, painel web com envio de pastas e fila de processamento.
+- Pasta `entrada/` vigiada: o que for copiado para lá é indexado sozinho.
+
+### App do técnico
+- Detecta impressoras USB (Windows) e de rede (mDNS/Bonjour, todos os sistemas).
+- Baixa o driver conferindo o SHA-256 de cada arquivo e instala no Windows (pnputil + fila de impressão, porta TCP/IP para impressoras de rede).
+- Confere a assinatura com o próprio Windows antes de instalar.
+- Reparar spooler e página de teste.
+- Atualização automática pelas Releases do GitHub.
