@@ -5,6 +5,8 @@ Anote as mudanças em **Não lançado**; o `scripts/nova-versao.sh` transforma e
 
 ## [Não lançado]
 
+## [0.1.8] - 2026-11-29
+
 ### Novo
 - `mydriver-servidor reavaliar-assinaturas`: recalcula a assinatura dos pacotes já guardados (para os indexados antes da correção da 0.1.7).
 
