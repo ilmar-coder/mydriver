@@ -5,6 +5,8 @@ Anote as mudanças em **Não lançado**; o `scripts/nova-versao.sh` transforma e
 
 ## [Não lançado]
 
+## [0.2.0] - 2026-11-29
+
 ### Novo
 - **Aplicativos por marca**: utilitários (Epson Scan, configuração de impressora de rede, painéis de manutenção) guardados inteiros no servidor. O painel tem a seção Aplicativos para enviar e apagar; marca, nome e versão em branco saem do próprio .exe.
 - App do técnico: depois de procurar o driver, mostra os aplicativos da marca da impressora, com "Baixar e abrir" (SHA-256 conferido).
