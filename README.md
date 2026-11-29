@@ -117,7 +117,10 @@ Baixe na [última versão](https://github.com/ilmar-coder/mydriver/releases/late
 - **macOS:** `MyDriver-macos-universal.zip` (Apple Silicon e Intel). Fora do Windows o app procura e baixa o driver; a instalação automática é só no Windows.
 - **Linux:** `sudo dnf install ./mydriver-*.x86_64.rpm`
 
-Na primeira vez, informe em **Configurações** o endereço do servidor (ex.: `192.168.0.10:8640`) e o token de técnico. Fora da sua rede, publique o servidor com HTTPS (ex.: Cloudflare Tunnel ou Tailscale), em vez de abrir a porta 8640 na internet.
+Na primeira vez, informe em **Configurações** o endereço do servidor e o token de técnico:
+
+- de qualquer lugar: `download.ilmar.com.br/mydriver` (HTTPS pelo túnel do Cloudflare; o site repassa `/mydriver/*` para a porta 8640 do Pi)
+- na rede de casa: `192.168.0.69:8640`
 
 No Windows o app confere a assinatura com o próprio sistema (`Get-AuthenticodeSignature`), roda `pnputil /add-driver ... /install`, registra o driver de impressão e, para impressora de rede, cria a porta TCP/IP e a fila. Ele também tem **Reparar spooler** e **Página de teste**.
 

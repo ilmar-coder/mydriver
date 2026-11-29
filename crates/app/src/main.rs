@@ -239,7 +239,7 @@ impl App {
         let mut aberta = self.mostrar_config;
         egui::Window::new("Configurações").open(&mut aberta).collapsible(false).resizable(false).show(ctx, |ui| {
             ui.label("Endereço do servidor MyDriver");
-            ui.text_edit_singleline(&mut self.cfg.servidor).on_hover_text("ex.: 192.168.0.10:8640");
+            ui.text_edit_singleline(&mut self.cfg.servidor).on_hover_text("ex.: download.ilmar.com.br/mydriver (fora de casa) ou 192.168.0.69:8640 (rede local)");
             ui.label("Token de técnico");
             ui.add(egui::TextEdit::singleline(&mut self.cfg.token).password(true));
             ui.horizontal(|ui| {

@@ -41,10 +41,34 @@ impl Config {
     pub fn base(&self) -> String {
         let s = self.servidor.trim().trim_end_matches('/');
         if s.starts_with("http://") || s.starts_with("https://") {
-            s.to_string()
-        } else {
-            format!("http://{s}")
+            return s.to_string();
         }
+        // IP, porta ou nome da rede local: http. Domínio na internet: https.
+        let host = s.split('/').next().unwrap_or("");
+        let local = host.contains(':')
+            || host.parse::<std::net::IpAddr>().is_ok()
+            || host.eq_ignore_ascii_case("localhost")
+            || host.ends_with(".local")
+            || !host.contains('.');
+        format!("{}://{s}", if local { "http" } else { "https" })
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::Config;
+
+    fn base(s: &str) -> String {
+        Config { servidor: s.into(), token: String::new() }.base()
+    }
+
+    #[test]
+    fn escolhe_http_ou_https() {
+        assert_eq!(base("192.168.0.69:8640"), "http://192.168.0.69:8640");
+        assert_eq!(base("192.168.0.69"), "http://192.168.0.69");
+        assert_eq!(base("raspberrypi.local:8640/"), "http://raspberrypi.local:8640");
+        assert_eq!(base("download.ilmar.com.br/mydriver/"), "https://download.ilmar.com.br/mydriver");
+        assert_eq!(base("http://download.ilmar.com.br/mydriver"), "http://download.ilmar.com.br/mydriver");
     }
 }
 

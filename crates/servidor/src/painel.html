@@ -70,7 +70,7 @@ async function api(u, o={}) { const r = await fetch(u, {...o, headers:{...H(), .
 async function stats(){
   const el = document.getElementById('stats');
   try {
-    const s = await api('/api/v1/estatisticas');
+    const s = await api('api/v1/estatisticas');
     const fab = s.por_fabricante.slice(0,8).map(([f,n])=>`${esc(f)} ${n}`).join(' · ');
     const ass = s.por_assinatura.map(([a,n])=>`${esc(a)} ${n}`).join(' · ');
     el.innerHTML = [
@@ -85,17 +85,17 @@ async function procurar(){
   const q = document.getElementById('q').value.trim(); if(!q) return;
   const t = document.getElementById('res');
   try {
-    const r = await api('/api/v1/modelos?q=' + encodeURIComponent(q));
+    const r = await api('api/v1/modelos?q=' + encodeURIComponent(q));
     t.innerHTML = '<tr><th>Modelo</th><th>Arq.</th><th>Versão</th><th>Data</th><th>Assinatura</th><th></th></tr>' +
       r.map(x => `<tr><td>${esc(x.modelo)}<div class="mut">${esc(x.fabricante)}</div></td><td>${esc(x.arch)}</td><td>${esc(x.versao)}</td><td>${esc(x.data)}</td><td>${esc(x.assinatura)}</td>
-      <td><a href="/api/v1/pacotes/${x.pacote_id}/zip?token=${encodeURIComponent(token)}">baixar .zip</a></td></tr>`).join('') ||
+      <td><a href="api/v1/pacotes/${x.pacote_id}/zip?token=${encodeURIComponent(token)}">baixar .zip</a></td></tr>`).join('') ||
       '<tr><td class="mut">Nada encontrado.</td></tr>';
   } catch(e) { t.innerHTML = `<tr><td class="erro">${esc(e.message)}</td></tr>` }
 }
 async function fila(){
   const t = document.getElementById('fila');
   try {
-    const r = await api('/api/v1/ingestoes');
+    const r = await api('api/v1/ingestoes');
     t.innerHTML = '<tr><th>#</th><th>Origem</th><th>Status</th><th>Resultado</th></tr>' + r.map(i => {
       const rel = i.relatorio;
       const res = rel ? `${rel.pacotes_novos} pacotes novos, ${rel.pacotes_duplicados} repetidos, ${rel.modelos_novos} modelos, ${mb(rel.bytes_novos)} guardados de ${mb(rel.bytes_entrada)}` : '';
@@ -115,16 +115,16 @@ async function enviar(files){
     for (const f of files) {
       const rel = f.webkitRelativePath ? f.webkitRelativePath.split('/').slice(1).join('/') : f.name;
       st.textContent = `Enviando ${rel} (${mb(feito)} de ${mb(total)})…`;
-      await api(`/api/v1/envio/${lote}?caminho=${encodeURIComponent(rel)}`, { method:'POST', body:f });
+      await api(`api/v1/envio/${lote}?caminho=${encodeURIComponent(rel)}`, { method:'POST', body:f });
       feito += f.size; pr.value = feito;
     }
-    const r = await api(`/api/v1/envio/${lote}/concluir?nome=${encodeURIComponent(nome)}`, { method:'POST' });
+    const r = await api(`api/v1/envio/${lote}/concluir?nome=${encodeURIComponent(nome)}`, { method:'POST' });
     st.innerHTML = `<span class="ok">Enviado. Processamento #${r.ingestao} na fila.</span>`; fila();
   } catch(e) { st.innerHTML = `<span class="erro">Falhou: ${esc(e.message)}</span>` }
   pr.hidden = true;
 }
 function tudo(){ stats(); fila() }
-fetch('/api/v1/versao').then(r=>r.json()).then(v=>document.getElementById('ver').textContent='v'+v.servidor).catch(()=>{});
+fetch('api/v1/versao').then(r=>r.json()).then(v=>document.getElementById('ver').textContent='v'+v.servidor).catch(()=>{});
 tudo(); setInterval(()=>{ if(token) tudo() }, 15000);
 </script>
 </body>
