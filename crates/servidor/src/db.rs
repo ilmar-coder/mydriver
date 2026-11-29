@@ -7,7 +7,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use std::path::Path;
 
-const VERSAO_ESQUEMA: i64 = 2;
+const VERSAO_ESQUEMA: i64 = 3;
 
 const ESQUEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS pacote(
@@ -109,6 +109,12 @@ CREATE TABLE IF NOT EXISTS aplicativo(
 );
 CREATE INDEX IF NOT EXISTS aplicativo_fab ON aplicativo(fabricante_canon);
 
+-- senhas que já abriram algum compactado; tentadas nos próximos
+CREATE TABLE IF NOT EXISTS senha(
+    valor TEXT PRIMARY KEY,
+    criado_em TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS nao_encontrado(
     id INTEGER PRIMARY KEY,
     quando TEXT NOT NULL,
@@ -129,6 +135,15 @@ pub fn abrir(caminho: &Path) -> Result<Connection> {
     let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if v < VERSAO_ESQUEMA {
         conn.execute_batch(ESQUEMA)?;
+        // v3: senha do envio e onde o original ficou guardado (falhas/)
+        for (col, tipo) in [("senha", "TEXT"), ("guardado", "TEXT")] {
+            let tem = conn
+                .prepare("SELECT 1 FROM pragma_table_info('ingestao') WHERE name=?1")?
+                .exists([col])?;
+            if !tem {
+                conn.execute_batch(&format!("ALTER TABLE ingestao ADD COLUMN {col} {tipo}"))?;
+            }
+        }
         conn.execute_batch(&format!("PRAGMA user_version={VERSAO_ESQUEMA}"))?;
     }
     Ok(conn)
@@ -516,6 +531,46 @@ pub fn enfileirar(conn: &Connection, origem: &str) -> Result<i64> {
         params![origem, agora()],
     )?;
     Ok(conn.last_insert_rowid())
+}
+
+/// Põe na fila com a senha informada no envio (para compactados protegidos).
+pub fn enfileirar_com_senha(conn: &Connection, origem: &str, senha: Option<&str>) -> Result<i64> {
+    let id = enfileirar(conn, origem)?;
+    if let Some(s) = senha.map(str::trim).filter(|s| !s.is_empty()) {
+        conn.execute("UPDATE ingestao SET senha=?2 WHERE id=?1", params![id, s])?;
+    }
+    Ok(id)
+}
+
+pub fn senha_da_ingestao(conn: &Connection, id: i64) -> Result<Option<String>> {
+    Ok(conn
+        .query_row("SELECT senha FROM ingestao WHERE id=?1", [id], |r| r.get::<_, Option<String>>(0))
+        .optional()?
+        .flatten())
+}
+
+/// Onde o original de uma ingestão com falha ficou guardado.
+pub fn guardado_da_ingestao(conn: &Connection, id: i64) -> Result<Option<String>> {
+    Ok(conn
+        .query_row("SELECT guardado FROM ingestao WHERE id=?1", [id], |r| r.get::<_, Option<String>>(0))
+        .optional()?
+        .flatten())
+}
+
+pub fn marcar_guardado(conn: &Connection, id: i64, caminho: Option<&str>) -> Result<()> {
+    conn.execute("UPDATE ingestao SET guardado=?2 WHERE id=?1", params![id, caminho])?;
+    Ok(())
+}
+
+pub fn senhas_conhecidas(conn: &Connection) -> Result<Vec<String>> {
+    let mut st = conn.prepare("SELECT valor FROM senha ORDER BY criado_em DESC")?;
+    let v = st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+    Ok(v)
+}
+
+pub fn guardar_senha(conn: &Connection, s: &str) -> Result<()> {
+    conn.execute("INSERT OR IGNORE INTO senha(valor, criado_em) VALUES (?1, ?2)", params![s, agora()])?;
+    Ok(())
 }
 
 pub fn ja_na_fila(conn: &Connection, origem: &str) -> Result<bool> {

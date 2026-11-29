@@ -27,11 +27,13 @@ pub struct Opcoes {
     /// Abrir `.zip`/`.exe`/`.rar`... encontrados.
     pub extrair: bool,
     pub ingestao_id: Option<i64>,
+    /// Senhas para compactados protegidos.
+    pub senhas: Vec<String>,
 }
 
 impl Default for Opcoes {
     fn default() -> Self {
-        Opcoes { extrair: true, ingestao_id: None }
+        Opcoes { extrair: true, ingestao_id: None, senhas: vec![] }
     }
 }
 
@@ -98,6 +100,7 @@ fn ingerir_em(
     log: &mut dyn FnMut(&str),
 ) -> Result<Relatorio> {
     let mut rel = Relatorio::default();
+    let ferramentas = extrair::Ferramentas { senhas: opcoes.senhas.clone(), ..amb.ferramentas.clone() };
     let limite_total = amb.cfg.limite_extracao_gb.saturating_mul(1_000_000_000);
     let mut extraido_total = 0u64;
     let mut contador = 0u64;
@@ -115,7 +118,7 @@ fn ingerir_em(
             });
         } else {
             let destino = trabalho.join("x0");
-            let n = extrair::extrair(&amb.ferramentas, origem, &destino, limite_total)
+            let n = extrair::extrair(&ferramentas, origem, &destino, limite_total)
                 .with_context(|| format!("não consegui abrir {}", origem.display()))?;
             extraido_total += n;
             rel.compactados_abertos += 1;
@@ -173,7 +176,7 @@ fn ingerir_em(
             contador += 1;
             let destino = trabalho.join(format!("x{contador}"));
             let nome = arq.strip_prefix(&dir).unwrap_or(&arq).display().to_string();
-            match extrair::extrair(&amb.ferramentas, &arq, &destino, limite_total - extraido_total) {
+            match extrair::extrair(&ferramentas, &arq, &destino, limite_total - extraido_total) {
                 Ok(n) => {
                     extraido_total += n;
                     rel.compactados_abertos += 1;

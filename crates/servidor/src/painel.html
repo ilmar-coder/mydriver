@@ -41,6 +41,7 @@ progress{width:100%}a{color:var(--ac)}
       <label><button class="sec" onclick="document.getElementById('arqs').click()">Escolher arquivos…</button></label>
       <input type="file" id="pasta" webkitdirectory multiple hidden onchange="enviar(this.files)">
       <input type="file" id="arqs" multiple hidden onchange="enviar(this.files)">
+      <input type="password" id="senha-envio" placeholder="Senha do arquivo (só se tiver)" autocomplete="off" style="max-width:240px">
     </div>
     <div id="envio" class="mut" style="margin-top:8px"></div>
     <progress id="prog" value="0" max="1" hidden></progress>
@@ -166,7 +167,7 @@ async function fila(){
       const rel = i.relatorio;
       const res = rel ? `${rel.pacotes_novos} pacotes novos, ${rel.pacotes_duplicados} repetidos, ${rel.modelos_novos} modelos, ${mb(rel.bytes_novos)} guardados de ${mb(rel.bytes_entrada)}` : '';
       return `<tr><td>${i.id}</td><td>${esc(i.origem.split('/').pop())}<div class="mut">${esc(i.criado_em)}</div></td>
-        <td class="${esc(i.status)}">${esc(i.status)}</td><td>${res}${i.log ? `<details><summary class="mut">log</summary><pre>${esc(i.log)}</pre></details>`:''}</td></tr>`
+        <td class="${esc(i.status)}">${esc(i.status)}${i.status === 'erro' || (i.log || '').includes('ficou guardado em falhas/') ? `<div><button class="sec" style="font-size:12px;padding:3px 8px;margin-top:4px" onclick="repetir(${i.id}, ${(i.log || '').includes('senha')})">Tentar de novo</button></div>` : ''}</td><td>${res}${i.log ? `<details><summary class="mut">log</summary><pre>${esc(i.log)}</pre></details>`:''}</td></tr>`
     }).join('');
   } catch(e) { t.innerHTML = `<tr><td class="mut">${esc(e.message)}</td></tr>` }
 }
@@ -195,6 +196,14 @@ async function subirLote(files, st, pr){
     }
   return lote;
 }
+async function repetir(id, pedeSenha){
+  const senha = prompt(pedeSenha ? 'Senha do arquivo:' : 'Senha do arquivo (deixe em branco se não tiver):');
+  if (senha === null) return;
+  try {
+    const r = await api(`api/v1/ingestoes/${id}/repetir`, { method:'POST', headers: senha ? {'x-senha': senha} : {} });
+    fila(); alert(`Voltou para a fila como #${r.ingestao}.`);
+  } catch(e) { alert(e.message) }
+}
 async function enviar(files){
   if(!files.length) return;
   const raiz = (files[0].webkitRelativePath || '').split('/')[0];
@@ -202,7 +211,9 @@ async function enviar(files){
   try {
     const lote = await subirLote(files, st, pr);
     const nome = raiz || (files.length === 1 ? files[0].name : 'envio-' + lote);
-    const r = await api(`api/v1/envio/${lote}/concluir?nome=${encodeURIComponent(nome)}`, { method:'POST' });
+    const senha = document.getElementById('senha-envio').value;
+    const r = await api(`api/v1/envio/${lote}/concluir?nome=${encodeURIComponent(nome)}`, { method:'POST', headers: senha ? {'x-senha': senha} : {} });
+    document.getElementById('senha-envio').value = '';
     st.innerHTML = `<span class="ok">Enviado. Processamento #${r.ingestao} na fila.</span>`; fila();
   } catch(e) { st.innerHTML = `<span class="erro">Falhou: ${esc(e.message)}</span>` }
   pr.hidden = true;

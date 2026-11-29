@@ -50,7 +50,15 @@ pub fn processar(amb: &Ambiente, conn: &mut rusqlite::Connection, id: i64, orige
     tracing::info!("ingestão #{id}: {origem}");
     let mut log = String::new();
     let caminho = PathBuf::from(origem);
-    let opcoes = Opcoes { extrair: true, ingestao_id: Some(id) };
+    // Senha do envio primeiro, depois as que já abriram outros arquivos.
+    let senha_envio = db::senha_da_ingestao(conn, id).ok().flatten();
+    let mut senhas: Vec<String> = senha_envio.iter().cloned().collect();
+    for s in db::senhas_conhecidas(conn).unwrap_or_default() {
+        if !senhas.contains(&s) {
+            senhas.push(s);
+        }
+    }
+    let opcoes = Opcoes { extrair: true, ingestao_id: Some(id), senhas };
     let r = ingerir::ingerir(amb, conn, &caminho, &opcoes, &mut |l: &str| {
         tracing::debug!("#{id} {l}");
         if log.len() < LOG_MAX {
@@ -63,7 +71,9 @@ pub fn processar(amb: &Ambiente, conn: &mut rusqlite::Connection, id: i64, orige
     // para falhas/ (dá para mandar de novo quando o servidor souber abri-lo).
     let r = r.and_then(|rel| {
         if rel.infs_lidos == 0 && rel.pacotes_novos == 0 && rel.pacotes_duplicados == 0 {
-            let motivo = if rel.compactados_falhos > 0 {
+            let motivo = if log.contains("protegido por senha") {
+                "arquivo protegido por senha: clique em \"Tentar de novo\" e informe a senha"
+            } else if rel.compactados_falhos > 0 {
                 "nenhum driver encontrado: o instalador não pôde ser aberto (veja os avisos acima)"
             } else {
                 "nenhum driver de impressora (.inf) encontrado"
@@ -72,6 +82,12 @@ pub fn processar(amb: &Ambiente, conn: &mut rusqlite::Connection, id: i64, orige
         }
         Ok(rel)
     });
+    // A senha informada abriu o arquivo: fica guardada para os próximos.
+    if let (Ok(rel), Some(s)) = (&r, &senha_envio) {
+        if rel.compactados_abertos > 0 {
+            let _ = db::guardar_senha(conn, s);
+        }
+    }
     match r {
         Ok(rel) if na_entrada && rel.compactados_falhos > 0 => {
             // Achou drivers, mas algum compactado lá dentro não abriu: guarda o
@@ -82,7 +98,7 @@ pub fn processar(amb: &Ambiente, conn: &mut rusqlite::Connection, id: i64, orige
             ));
             let json = serde_json::to_string(&rel).ok();
             let _ = db::marcar_fim(conn, id, true, json.as_deref(), &log);
-            mover(&caminho, &amb.dirs.falhas);
+            guardar_falha(conn, id, &caminho, &amb.dirs.falhas);
         }
         Ok(rel) => {
             let json = serde_json::to_string(&rel).ok();
@@ -101,7 +117,7 @@ pub fn processar(amb: &Ambiente, conn: &mut rusqlite::Connection, id: i64, orige
             let _ = db::marcar_fim(conn, id, false, None, &log);
             tracing::warn!("ingestão #{id} falhou: {e:#}");
             if na_entrada {
-                mover(&caminho, &amb.dirs.falhas);
+                guardar_falha(conn, id, &caminho, &amb.dirs.falhas);
             }
         }
     }
@@ -114,12 +130,22 @@ fn remover(p: &Path) {
     }
 }
 
-fn mover(p: &Path, pasta: &Path) {
+fn mover(p: &Path, pasta: &Path) -> Option<PathBuf> {
     let nome = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "item".into());
     let destino = nome_livre(pasta, &nome);
-    if let Err(e) = std::fs::rename(p, &destino) {
-        tracing::warn!("não movi {} para {}: {e}", p.display(), destino.display());
+    match std::fs::rename(p, &destino) {
+        Ok(()) => Some(destino),
+        Err(e) => {
+            tracing::warn!("não movi {} para {}: {e}", p.display(), destino.display());
+            None
+        }
     }
+}
+
+/// Move o original para falhas/ e anota onde ficou (para "Tentar de novo").
+fn guardar_falha(conn: &rusqlite::Connection, id: i64, p: &Path, falhas: &Path) {
+    let destino = mover(p, falhas);
+    let _ = db::marcar_guardado(conn, id, destino.as_ref().map(|d| d.display().to_string()).as_deref());
 }
 
 /// `pasta/nome`, ou `pasta/nome-2`, `-3`... se já existir.

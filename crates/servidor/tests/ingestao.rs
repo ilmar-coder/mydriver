@@ -170,3 +170,42 @@ fn ignora_inf_que_nao_e_de_impressora() {
     assert_eq!(rel.pacotes_novos, 0);
     assert_eq!(rel.infs_ignorados, 1);
 }
+
+/// .7z com senha (lista de arquivos cifrada): sem a senha certa avisa que é
+/// protegido; com ela, acha o driver.
+#[test]
+fn compactado_com_senha() {
+    let dir = tempfile::tempdir().unwrap();
+    let amb = ambiente(dir.path());
+    let Some(sete) = amb.ferramentas.sete_zip.clone() else {
+        eprintln!("7-Zip não instalado; teste pulado");
+        return;
+    };
+    let src = dir.path().join("src");
+    std::fs::create_dir_all(src.join("bin")).unwrap();
+    std::fs::write(src.join("e_l3150.inf"), INF).unwrap();
+    std::fs::write(src.join("E_L3150.GPD"), b"gpd").unwrap();
+    std::fs::write(src.join("bin/eplib.dll"), b"dll").unwrap();
+    let arq = dir.path().join("Driver protegido.7z");
+    let st = std::process::Command::new(&sete)
+        .args(["a", "-pSegredo1", "-mhe=on", "-bd"])
+        .arg(&arq)
+        .arg(src.join("*"))
+        .stdout(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(st.success());
+    assert!(mydriver_servidor::extrair::criptografado(&sete, &arq));
+
+    let mut conn = db::abrir(&amb.dirs.banco).unwrap();
+    let rodar = |conn: &mut rusqlite::Connection, senhas: &[&str]| {
+        let op = ingerir::Opcoes { senhas: senhas.iter().map(|s| s.to_string()).collect(), ..Default::default() };
+        ingerir::ingerir(&amb, conn, &arq, &op, &mut |_| {}).map_err(|e| format!("{e:#}"))
+    };
+    let e = rodar(&mut conn, &[]).unwrap_err();
+    assert!(e.contains("protegido por senha"), "{e}");
+    let e = rodar(&mut conn, &["errada"]).unwrap_err();
+    assert!(e.contains("nenhuma serviu"), "{e}");
+    let rel = rodar(&mut conn, &["errada", "Segredo1"]).unwrap();
+    assert_eq!(rel.pacotes_novos, 1);
+}

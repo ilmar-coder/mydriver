@@ -21,6 +21,8 @@ pub struct Ferramentas {
     pub unar: Option<PathBuf>,
     pub innoextract: Option<PathBuf>,
     pub unshield: Option<PathBuf>,
+    /// Senhas para compactados protegidos, na ordem de tentativa.
+    pub senhas: Vec<String>,
 }
 
 fn procurar(nomes: &[&str]) -> Option<PathBuf> {
@@ -44,6 +46,7 @@ impl Ferramentas {
             unar: procurar(&["unar"]),
             innoextract: procurar(&["innoextract"]),
             unshield: procurar(&["unshield"]),
+            senhas: vec![],
         }
     }
 
@@ -134,7 +137,10 @@ pub fn extrair(f: &Ferramentas, arquivo: &Path, destino: &Path, limite: u64) -> 
             None => Err(anyhow!("instale o unshield para abrir cabs InstallShield")),
         },
         Tipo::Exe => extrair_exe(f, arquivo, destino),
-        _ => externo_geral(f, arquivo, destino),
+        _ => match f.sete_zip.as_deref().filter(|s| criptografado(s, arquivo)) {
+            Some(s) => com_senha(f, s, arquivo, destino),
+            None => externo_geral(f, arquivo, destino),
+        },
     };
     if let Err(e) = resultado {
         limpar(destino);
@@ -219,6 +225,7 @@ fn extrair_exe(f: &Ferramentas, arquivo: &Path, destino: &Path) -> Result<()> {
         // Num PE comum o 7-Zip "abriria" só as seções do programa; só vale
         // abrir direto quando ele enxerga um compactado de verdade.
         match tipos_7z(s, arquivo).iter().any(|t| !so_programa(t)) {
+            true if criptografado(s, arquivo) => return com_senha(f, s, arquivo, destino),
             true => {
                 match rodar(&mut sete_x(s, arquivo, destino)) {
                     Ok(()) => return Ok(()),
@@ -292,6 +299,40 @@ fn manter_embutidos(original: &Path, destino: &Path) -> usize {
         }
     }
     ficaram
+}
+
+/// O 7-Zip diz que o conteúdo (ou a lista de arquivos) está cifrado.
+pub fn criptografado(sete: &Path, arquivo: &Path) -> bool {
+    let Ok(out) = Command::new(sete)
+        .args(["l", "-slt", "-bd", "-p\u{1}"])
+        .arg(arquivo)
+        .stdin(Stdio::null())
+        .output()
+    else {
+        return false;
+    };
+    let txt = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    txt.contains("Encrypted = +") || txt.contains("Wrong password") || txt.contains("7zAES")
+}
+
+/// Compactado com senha: tenta cada senha conhecida até uma abrir.
+fn com_senha(f: &Ferramentas, sete: &Path, arquivo: &Path, destino: &Path) -> Result<()> {
+    if f.senhas.is_empty() {
+        bail!("arquivo protegido por senha: use \"Tentar de novo\" na fila do painel e informe a senha");
+    }
+    for s in &f.senhas {
+        limpar(destino);
+        let mut c = Command::new(sete);
+        c.args(["x", "-y", "-bd"]).arg(format!("-p{s}")).arg(format!("-o{}", destino.display())).arg(arquivo);
+        if rodar(&mut c).is_ok() {
+            return Ok(());
+        }
+    }
+    limpar(destino);
+    bail!(
+        "arquivo protegido por senha: {} senha(s) tentada(s), nenhuma serviu. Use \"Tentar de novo\" na fila do painel e informe a senha certa",
+        f.senhas.len()
+    )
 }
 
 fn sete_x(s: &Path, arquivo: &Path, destino: &Path) -> Command {

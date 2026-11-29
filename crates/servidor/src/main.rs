@@ -125,7 +125,7 @@ fn main() -> Result<()> {
                 return Ok(());
             }
             aviso_ferramentas(&amb);
-            let op = ingerir::Opcoes { extrair: !nao_extrair, ingestao_id: None };
+            let op = ingerir::Opcoes { extrair: !nao_extrair, ingestao_id: None, senhas: db::senhas_conhecidas(&conn)? };
             let rel = ingerir::ingerir(&amb, &mut conn, &caminho, &op, &mut |l: &str| println!("{l}"))?;
             println!("{}", serde_json::to_string_pretty(&rel)?);
         }

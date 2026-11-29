@@ -16,7 +16,7 @@ use axum::{
 };
 use mydriver_comum::{PedidoBusca, RespostaBusca};
 use futures_util::StreamExt;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use serde::Deserialize;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
@@ -139,6 +139,7 @@ pub fn rotas(estado: Arc<Estado>) -> Router {
         .route("/api/v1/envio/{lote}", post(envio_arquivo))
         .route("/api/v1/envio/{lote}/concluir", post(envio_concluir))
         .route("/api/v1/envio/{lote}/aplicativo", post(envio_aplicativo))
+        .route("/api/v1/ingestoes/{id}/repetir", post(repetir_ingestao))
         .route("/api/v1/aplicativos/{sha}", delete(remover_aplicativo))
         .layer(DefaultBodyLimit::disable())
         .route_layer(middleware::from_fn_with_state(estado.clone(), exigir_admin));
@@ -410,10 +411,16 @@ async fn envio_arquivo(
 }
 
 /// Fecha o lote: vira `entrada/<nome>` e entra na fila.
+/// Senha de compactado protegido: vem no cabeçalho, para não ficar em logs de URL.
+fn senha_do_pedido(h: &HeaderMap) -> Option<String> {
+    h.get("x-senha").and_then(|v| v.to_str().ok()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
 async fn envio_concluir(
     State(e): State<Arc<Estado>>,
     CaminhoUrl(lote): CaminhoUrl<String>,
     Query(c): Query<ConsultaEnvio>,
+    h: HeaderMap,
 ) -> R<Json<serde_json::Value>> {
     if !lote_valido(&lote) {
         return Err(invalido("lote inválido"));
@@ -427,8 +434,35 @@ async fn envio_concluir(
     let destino = fila::nome_livre(&e.amb.dirs.entrada, &nome);
     std::fs::rename(&dir_lote, &destino).map_err(anyhow::Error::from)?;
     let conn = e.conn.lock().unwrap();
-    let id = db::enfileirar(&conn, &destino.display().to_string())?;
+    let id = db::enfileirar_com_senha(&conn, &destino.display().to_string(), senha_do_pedido(&h).as_deref())?;
     Ok(Json(serde_json::json!({ "ingestao": id, "pasta": destino.display().to_string() })))
+}
+
+/// Devolve à fila o original de uma ingestão que falhou (guardado em falhas/),
+/// com a senha nova do cabeçalho `x-senha`, se houver.
+async fn repetir_ingestao(
+    State(e): State<Arc<Estado>>,
+    CaminhoUrl(id): CaminhoUrl<i64>,
+    h: HeaderMap,
+) -> R<Json<serde_json::Value>> {
+    let conn = e.conn.lock().unwrap();
+    let origem: Option<String> = conn
+        .query_row("SELECT origem FROM ingestao WHERE id=?1", [id], |r| r.get(0))
+        .optional()?;
+    let origem = origem.ok_or_else(|| nao_achado("ingestão não encontrada"))?;
+    // Antes da 0.2.1 não se anotava onde ficou: falhas/<mesmo nome>.
+    let guardado = db::guardado_da_ingestao(&conn, id)?.map(PathBuf::from).unwrap_or_else(|| {
+        e.amb.dirs.falhas.join(Path::new(&origem).file_name().unwrap_or_default())
+    });
+    if !guardado.starts_with(&e.amb.dirs.falhas) || !guardado.exists() {
+        return Err(nao_achado("o original não está mais em falhas/; envie o arquivo de novo"));
+    }
+    let nome = guardado.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let destino = fila::nome_livre(&e.amb.dirs.entrada, &nome);
+    std::fs::rename(&guardado, &destino).map_err(anyhow::Error::from)?;
+    db::marcar_guardado(&conn, id, None)?;
+    let novo = db::enfileirar_com_senha(&conn, &destino.display().to_string(), senha_do_pedido(&h).as_deref())?;
+    Ok(Json(serde_json::json!({ "ingestao": novo })))
 }
 
 // ------------------------------------------------------------------ aplicativos

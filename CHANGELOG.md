@@ -5,6 +5,12 @@ Anote as mudanças em **Não lançado**; o `scripts/nova-versao.sh` transforma e
 
 ## [Não lançado]
 
+### Novo
+- Compactados **protegidos por senha** (.7z, .rar, .zip cifrados): campo de senha no envio e botão **Tentar de novo** na fila, que devolve o original guardado em falhas/ para a fila com a senha informada. Senhas que funcionam ficam guardadas e são tentadas sozinhas nos próximos envios.
+
+### Corrigido
+- O erro agora diz "arquivo protegido por senha" em vez de só "7z saiu com status 2".
+
 ## [0.2.0] - 2026-11-29
 
 ### Novo
