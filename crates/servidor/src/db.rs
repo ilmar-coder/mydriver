@@ -146,10 +146,57 @@ pub fn abrir(caminho: &Path) -> Result<Connection> {
         }
         conn.execute_batch(&format!("PRAGMA user_version={VERSAO_ESQUEMA}"))?;
     }
+    atualizar_marcas(&conn)?;
     Ok(conn)
 }
 
 // ------------------------------------------------------------------ pacotes
+
+/// Quando a tabela de marcas (`mydriver_comum`) muda, recalcula a marca
+/// canônica do que já está guardado: "Eastman Kodak Company" e "KODAK"
+/// passam a ser a mesma marca no catálogo e na busca.
+fn atualizar_marcas(conn: &Connection) -> Result<()> {
+    conn.execute_batch("CREATE TABLE IF NOT EXISTS meta(chave TEXT PRIMARY KEY, valor TEXT NOT NULL)")?;
+    let atual = mydriver_comum::VERSAO_FABRICANTES.to_string();
+    let gravada: Option<String> = conn
+        .query_row("SELECT valor FROM meta WHERE chave='versao_fabricantes'", [], |r| r.get(0))
+        .optional()?;
+    if gravada.as_deref() == Some(atual.as_str()) {
+        return Ok(());
+    }
+    let n = renormalizar_marcas(conn)?;
+    conn.execute(
+        "INSERT INTO meta(chave, valor) VALUES ('versao_fabricantes', ?1)
+         ON CONFLICT(chave) DO UPDATE SET valor=?1",
+        [&atual],
+    )?;
+    if n > 0 {
+        tracing::info!("marcas recalculadas: {n} nome(s) de fabricante mudaram de grupo");
+    }
+    Ok(())
+}
+
+/// Recalcula `fabricante_canon` em modelos, pacotes e aplicativos. Devolve
+/// quantos nomes de fabricante mudaram de grupo.
+pub fn renormalizar_marcas(conn: &Connection) -> Result<usize> {
+    let mut mudaram = 0;
+    for tabela in ["modelo", "pacote", "aplicativo"] {
+        let mut st = conn.prepare(&format!("SELECT DISTINCT fabricante, fabricante_canon FROM {tabela}"))?;
+        let pares: Vec<(String, String)> =
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+        for (fab, canon) in pares {
+            let novo = mydriver_comum::normalizar_fabricante(&fab);
+            if novo != canon {
+                conn.execute(
+                    &format!("UPDATE {tabela} SET fabricante_canon=?1 WHERE fabricante=?2 AND fabricante_canon=?3"),
+                    params![novo, fab, canon],
+                )?;
+                mudaram += 1;
+            }
+        }
+    }
+    Ok(mudaram)
+}
 
 pub fn pacote_existe(conn: &Connection, id: &str) -> Result<bool> {
     Ok(conn

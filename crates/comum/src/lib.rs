@@ -311,8 +311,24 @@ const FABRICANTES: &[(&str, &str)] = &[
     ("panasonic", "panasonic"),
     ("sindoh", "sindoh"),
     ("generic", "generic"),
+    ("generico", "generic"),
+    ("genérico", "generic"),
     ("microsoft", "microsoft"),
+    // nomes diferentes da mesma marca nos .inf
+    ("eastmankodak", "kodak"),
+    ("kodak", "kodak"),
+    ("compaq", "compaq"),
+    ("outputtech", "outputtech"),
+    ("utax", "utax"),
+    ("infoprint", "infoprint"),
+    ("azurewa", "azurewave"),
+    ("zdesigner", "zebra"),
+    ("umax", "umax"),
 ];
+
+/// Muda sempre que a tabela acima muda: o servidor recalcula as marcas já
+/// guardadas quando encontra um valor diferente no banco.
+pub const VERSAO_FABRICANTES: u32 = 2;
 
 /// Palavras que identificam fabricante dentro do nome do modelo.
 const PALAVRAS_FABRICANTE: &[&str] = &[
@@ -445,6 +461,20 @@ impl DeviceId1284 {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn marcas_com_varios_nomes() {
+        for n in ["Eastman Kodak Company", "KODAK", "Kodak Alaris Inc."] {
+            assert_eq!(normalizar_fabricante(n), "kodak", "{n}");
+        }
+        assert_eq!(normalizar_fabricante("Compaq Computer Corp"), "compaq");
+        assert_eq!(normalizar_fabricante("OUTPUT_TECH."), "outputtech");
+        assert_eq!(normalizar_fabricante("UTAX_TA"), "utax");
+        assert_eq!(normalizar_fabricante("ZDesigner"), "zebra");
+        assert_eq!(normalizar_fabricante("Genérico"), "generic");
+        assert_eq!(normalizar_fabricante("SEIKO EPSON CORPORATION"), "epson");
+        assert_eq!(normalizar_fabricante("Seiko"), "seiko");
+    }
 
     #[test]
     fn chave_ignora_barramento() {
