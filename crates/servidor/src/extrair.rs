@@ -21,6 +21,8 @@ pub struct Ferramentas {
     pub unar: Option<PathBuf>,
     pub innoextract: Option<PathBuf>,
     pub unshield: Option<PathBuf>,
+    /// unrar oficial (o 7-Zip do Debian vem sem RAR, e o unar não abre todo RAR5).
+    pub unrar: Option<PathBuf>,
     /// Senhas para compactados protegidos, na ordem de tentativa.
     pub senhas: Vec<String>,
 }
@@ -46,6 +48,7 @@ impl Ferramentas {
             unar: procurar(&["unar"]),
             innoextract: procurar(&["innoextract"]),
             unshield: procurar(&["unshield"]),
+            unrar: procurar(&["unrar"]),
             senhas: vec![],
         }
     }
@@ -57,6 +60,7 @@ impl Ferramentas {
             ("unar", self.unar.as_ref(), "rar e instaladores diversos  (apt install unar)"),
             ("innoextract", self.innoextract.as_ref(), "instaladores Inno Setup  (apt install innoextract)"),
             ("unshield", self.unshield.as_ref(), "cabs InstallShield  (apt install unshield)"),
+            ("unrar", self.unrar.as_ref(), "rar (o 7-Zip do Debian não abre)  (apt install unrar, do non-free)"),
         ]
     }
 }
@@ -137,6 +141,10 @@ pub fn extrair(f: &Ferramentas, arquivo: &Path, destino: &Path, limite: u64) -> 
             None => Err(anyhow!("instale o unshield para abrir cabs InstallShield")),
         },
         Tipo::Exe => extrair_exe(f, arquivo, destino),
+        Tipo::Rar if f.unrar.is_some() => extrair_rar(f, arquivo, destino).or_else(|e| {
+            limpar(destino);
+            externo_geral(f, arquivo, destino).map_err(|e2| anyhow!("unrar: {e}; {e2}"))
+        }),
         _ => match f.sete_zip.as_deref().filter(|s| criptografado(s, arquivo)) {
             Some(s) => com_senha(f, s, arquivo, destino),
             None => externo_geral(f, arquivo, destino),
@@ -335,6 +343,36 @@ fn com_senha(f: &Ferramentas, sete: &Path, arquivo: &Path, destino: &Path) -> Re
         "arquivo protegido por senha: {} senha(s) tentada(s), nenhuma serviu. Use \"Tentar de novo\" na fila do painel e informe a senha certa",
         f.senhas.len()
     )
+}
+
+/// .rar com o unrar oficial: sem senha e, se não abrir, com cada senha conhecida.
+fn extrair_rar(f: &Ferramentas, arquivo: &Path, destino: &Path) -> Result<()> {
+    let u = f.unrar.as_ref().ok_or_else(|| anyhow!("unrar não instalado"))?;
+    let mut dest = destino.as_os_str().to_owned();
+    dest.push("/");
+    // "-p-": nunca perguntar senha
+    let senhas = std::iter::once("-p-".to_string()).chain(f.senhas.iter().map(|s| format!("-p{s}")));
+    let mut ultimo = None;
+    for (i, p) in senhas.enumerate() {
+        if i > 0 {
+            limpar(destino);
+        }
+        let mut c = Command::new(u);
+        c.args(["x", "-y", "-o+", "-idq", &p]).arg(arquivo).arg(&dest);
+        match rodar(&mut c) {
+            Ok(()) => return Ok(()),
+            Err(e) if crate::cancelar::pedido() => return Err(e),
+            Err(e) => ultimo = Some(e),
+        }
+    }
+    // unrar sai com 11 quando a senha está errada/faltando
+    match ultimo {
+        Some(e) if e.to_string().contains("11") => bail!(
+            "arquivo protegido por senha: use \"Tentar de novo\" na fila do painel e informe a senha"
+        ),
+        Some(e) => Err(e),
+        None => bail!("unrar não abriu"),
+    }
 }
 
 fn sete_x(s: &Path, arquivo: &Path, destino: &Path) -> Command {

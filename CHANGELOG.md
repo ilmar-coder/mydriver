@@ -5,6 +5,9 @@ Anote as mudanças em **Não lançado**; o `scripts/nova-versao.sh` transforma e
 
 ## [Não lançado]
 
+### Corrigido
+- `.rar` (inclusive RAR5) agora abre com o **unrar** oficial quando instalado: o 7-Zip do Debian vem sem RAR e o unar não abre todo RAR5. Com senha, tenta as senhas conhecidas. O `instalar-servidor-pi.sh` instala o unrar (pacote non-free).
+
 ## [0.2.3] - 2026-11-29
 
 ### Novo

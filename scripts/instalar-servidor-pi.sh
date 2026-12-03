@@ -26,6 +26,8 @@ echo "==> Ferramentas de extração (7-Zip, unar, innoextract, unshield, bsdtar)
 apt-get update -qq
 apt-get install -y -qq 7zip >/dev/null 2>&1 || apt-get install -y -qq p7zip-full >/dev/null
 apt-get install -y -qq unar innoextract unshield libarchive-tools curl python3 >/dev/null
+# .rar: o 7-Zip do Debian vem sem RAR; o unrar oficial fica no non-free
+apt-get install -y -qq unrar >/dev/null 2>&1 || echo "aviso: unrar não instalado (habilite non-free no apt para abrir .rar)"
 
 BIN=/usr/local/bin/mydriver-servidor
 if [ "$COMPILAR" = 1 ]; then
