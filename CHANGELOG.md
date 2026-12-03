@@ -5,6 +5,8 @@ Anote as mudanças em **Não lançado**; o `scripts/nova-versao.sh` transforma e
 
 ## [Não lançado]
 
+## [0.2.5] - 2026-12-03
+
 ### Corrigido
 - Marcas com vários nomes nos drivers viram uma só no catálogo e na busca: Kodak (Eastman Kodak Company, KODAK, Kodak Alaris), Compaq, Output Tech, UTAX, InfoPrint, AzureWave, Genérico e ZDesigner (Zebra). O servidor recalcula sozinho o que já estava guardado ao subir.
 
