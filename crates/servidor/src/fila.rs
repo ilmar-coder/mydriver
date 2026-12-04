@@ -98,13 +98,13 @@ pub fn processar(amb: &Ambiente, conn: &mut rusqlite::Connection, id: i64, orige
                 rel.compactados_falhos
             ));
             let json = serde_json::to_string(&rel).ok();
-            let _ = db::marcar_fim(conn, id, true, json.as_deref(), &log);
+            // Tira o arquivo da entrada antes de marcar o fim: senão o vigia
+            // da pasta o vê ali sem ingestão aberta e põe na fila de novo.
             guardar_falha(conn, id, &caminho, &amb.dirs.falhas);
+            let _ = db::marcar_fim(conn, id, true, json.as_deref(), &log);
         }
         Ok(rel) => {
             let json = serde_json::to_string(&rel).ok();
-            let _ = db::marcar_fim(conn, id, true, json.as_deref(), &log);
-            tracing::info!("ingestão #{id} ok: {} pacotes novos", rel.pacotes_novos);
             if na_entrada {
                 if amb.cfg.apagar_original {
                     remover(&caminho);
@@ -112,23 +112,25 @@ pub fn processar(amb: &Ambiente, conn: &mut rusqlite::Connection, id: i64, orige
                     mover(&caminho, &amb.dirs.processados);
                 }
             }
+            let _ = db::marcar_fim(conn, id, true, json.as_deref(), &log);
+            tracing::info!("ingestão #{id} ok: {} pacotes novos", rel.pacotes_novos);
         }
         Err(_) if crate::cancelar::pedido() => {
             crate::cancelar::limpar();
             log.push_str("CANCELADO pelo usuário; o arquivo enviado foi apagado do servidor\n");
-            let _ = db::marcar_cancelada(conn, id, &log);
-            tracing::info!("ingestão #{id} cancelada");
             if na_entrada {
                 remover(&caminho);
             }
+            let _ = db::marcar_cancelada(conn, id, &log);
+            tracing::info!("ingestão #{id} cancelada");
         }
         Err(e) => {
             log.push_str(&format!("ERRO: {e:#}\n"));
-            let _ = db::marcar_fim(conn, id, false, None, &log);
-            tracing::warn!("ingestão #{id} falhou: {e:#}");
             if na_entrada {
                 guardar_falha(conn, id, &caminho, &amb.dirs.falhas);
             }
+            let _ = db::marcar_fim(conn, id, false, None, &log);
+            tracing::warn!("ingestão #{id} falhou: {e:#}");
         }
     }
 }

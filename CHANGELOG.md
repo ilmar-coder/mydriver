@@ -5,6 +5,14 @@ Anote as mudanças em **Não lançado**; o `scripts/nova-versao.sh` transforma e
 
 ## [Não lançado]
 
+### Mudado
+- App do técnico: **instalação bem mais rápida**. O driver é só adicionado ao Windows (sem o `pnputil /install`, que testava cada aparelho e podia passar minutos procurando no Windows Update) e depois aplicado direto na impressora USB conectada. Cada etapa mostra quanto tempo levou.
+- App do técnico com **visual novo e ícone**: tema claro, cartões para impressoras e drivers, nome do modelo sem quebras, versões repetidas do mesmo driver agrupadas em "Outras versões", "64 bits/32 bits" no lugar de amd64/x86, cartão de andamento com a etapa atual, tempo e barra de progresso.
+- App mais leve: o andamento guarda as últimas 400 linhas e o progresso de download não empilha uma linha por arquivo.
+
+### Corrigido
+- Servidor: um envio podia entrar duas vezes na fila (o vigia da pasta via o arquivo antes de ele sair da entrada).
+
 ## [0.2.5] - 2026-12-03
 
 ### Corrigido
