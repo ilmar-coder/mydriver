@@ -60,6 +60,14 @@ enum Cmd {
     Ferramentas,
     /// Recalcula a assinatura de todos os pacotes a partir dos .cat guardados
     ReavaliarAssinaturas,
+    /// Recalcula em quais arquiteturas (64/32 bits) cada pacote tem todos os arquivos
+    ReavaliarCompletude,
+    /// Lista os pacotes que não instalam em nenhuma arquitetura (faltam arquivos);
+    /// com --apagar, remove-os do catálogo (rode `limpar` depois para liberar o disco)
+    RemoverIncompletos {
+        #[arg(long)]
+        apagar: bool,
+    },
     /// Apaga arquivos que nenhum pacote usa e restos de extração
     Limpar,
     /// Atualiza este programa para a última versão publicada
@@ -167,6 +175,35 @@ fn main() -> Result<()> {
             let conn = db::abrir(&amb.dirs.banco)?;
             let (total, mudaram) = mydriver_servidor::ingerir::reavaliar_assinaturas(&amb, &conn)?;
             println!("{total} pacote(s) conferido(s), {mudaram} com assinatura corrigida.");
+        }
+        Cmd::ReavaliarCompletude => {
+            let amb = ambiente(&cli)?;
+            let conn = db::abrir(&amb.dirs.banco)?;
+            let (total, com, sem) = mydriver_servidor::ingerir::reavaliar_completude(&amb, &conn)?;
+            println!("{total} pacote(s) conferido(s): {com} instalam em ao menos uma arquitetura, {sem} não instalam em nenhuma.");
+        }
+        Cmd::RemoverIncompletos { apagar } => {
+            let amb = ambiente(&cli)?;
+            let conn = db::abrir(&amb.dirs.banco)?;
+            let lista: Vec<(String, String, String, i64)> = conn
+                .prepare(
+                    "SELECT id, fabricante, coalesce(classe,''), tamanho FROM pacote
+                     WHERE archs_ok = '' ORDER BY fabricante, id",
+                )?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+                .collect::<Result<_, _>>()?;
+            let bytes: i64 = lista.iter().map(|x| x.3).sum();
+            if !apagar {
+                for (id, fab, classe, _) in &lista {
+                    println!("{}  {fab}  {classe}", &id[..12]);
+                }
+                println!("{} pacote(s) sem nenhuma arquitetura completa ({} MB). Use --apagar para remover.", lista.len(), bytes / 1_000_000);
+            } else {
+                for (id, ..) in &lista {
+                    db::remover_pacote(&conn, id)?;
+                }
+                println!("{} pacote(s) removido(s) do catálogo. Rode `limpar` para apagar os arquivos sem uso.", lista.len());
+            }
         }
         Cmd::Ferramentas => {
             let f = mydriver_servidor::extrair::Ferramentas::detectar();

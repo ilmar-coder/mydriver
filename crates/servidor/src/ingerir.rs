@@ -10,7 +10,7 @@ use crate::inf::{decodificar, Inf, InfoDriver};
 use crate::{catalogo, db, Ambiente};
 use anyhow::{bail, Context, Result};
 use mydriver_comum::{
-    chave_hwid, eh_universal, id_pacote, nome_compacto, normalizar_fabricante, sem_crc, ArquivoPacote,
+    chave_hwid, eh_universal, id_pacote, nome_compacto, normalizar_fabricante, sem_crc, Arch, ArquivoPacote,
     Assinatura,
 };
 use rusqlite::{params, Connection};
@@ -412,12 +412,16 @@ fn processar_pasta(
         .unwrap_or_else(|| "Desconhecido".into());
     let tamanho: u64 = arquivos.iter().map(|a| a.tamanho).sum();
     let completo = faltando.is_empty();
+    let archs_ok = archs_completas(aceitos.iter().map(|(_, i)| ("", i)), |f| {
+        let f = f.to_lowercase();
+        mapa.contains_key(&f) || mapa.contains_key(&nome_compactado(&f))
+    });
 
     let tx = conn.transaction()?;
     tx.execute(
         "INSERT INTO pacote(id, fabricante, fabricante_canon, provedor, classe, versao, data, assinatura,
-                            assinante, completo, faltando, modo, tamanho, n_arquivos, origem, ingestao_id, criado_em)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
+                            assinante, completo, faltando, modo, tamanho, n_arquivos, origem, ingestao_id, criado_em, archs_ok)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
         params![
             id,
             fabricante,
@@ -436,6 +440,7 @@ fn processar_pasta(
             format!("{rotulo} :: {pasta_rel}"),
             opcoes.ingestao_id,
             db::agora(),
+            archs_ok,
         ],
     )?;
     for a in &arquivos {
@@ -510,6 +515,61 @@ fn processar_pasta(
 
 /// Recalcula a assinatura de cada pacote com os `.cat` já guardados (a melhor
 /// entre eles). Para pacotes indexados antes de uma correção no leitor.
+/// Arquiteturas (`"amd64,x86"`) em que todos os INFs do pacote têm o que
+/// precisam. `infos`: (pasta do INF dentro do pacote, com `/` no fim, e o INF).
+fn archs_completas<'a>(infos: impl Iterator<Item = (&'a str, &'a InfoDriver)> + Clone, tem: impl Fn(&str) -> bool) -> String {
+    let mut ok = Vec::new();
+    for a in [Arch::Amd64, Arch::X86, Arch::Arm64, Arch::Ia64] {
+        let mut usado = false;
+        let mut completo = true;
+        for (pasta, info) in infos.clone() {
+            for (_, v) in info.necessarios.iter().filter(|(x, _)| *x == a) {
+                usado = true;
+                completo &= v.iter().all(|f| tem(&format!("{pasta}{f}")));
+            }
+        }
+        if usado && completo {
+            ok.push(a.como_str());
+        }
+    }
+    ok.join(",")
+}
+
+/// Recalcula em quais arquiteturas cada pacote instala, relendo os INFs
+/// guardados. Devolve (pacotes conferidos, completos em alguma arquitetura,
+/// sem nenhuma arquitetura completa).
+pub fn reavaliar_completude(amb: &Ambiente, conn: &Connection) -> Result<(usize, usize, usize)> {
+    let ids: Vec<String> =
+        conn.prepare("SELECT id FROM pacote")?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+    let (mut com, mut sem) = (0, 0);
+    for id in &ids {
+        let arquivos: HashMap<String, String> = conn
+            .prepare("SELECT lower(caminho), sha256 FROM arquivo WHERE pacote_id=?1")?
+            .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        let mut infos: Vec<(String, InfoDriver)> = Vec::new();
+        for (caminho, sha) in arquivos.iter().filter(|(c, _)| c.ends_with(".inf")) {
+            let Ok(bytes) = std::fs::read(amb.dirs.blob(sha)) else { continue };
+            let pasta = caminho.rsplit_once('/').map(|(d, _)| format!("{d}/")).unwrap_or_default();
+            infos.push((pasta, Inf::parse(&decodificar(&bytes)).info_driver()));
+        }
+        if infos.is_empty() {
+            continue;
+        }
+        let ok = archs_completas(infos.iter().map(|(p, i)| (p.as_str(), i)), |f| {
+            let f = f.to_lowercase();
+            arquivos.contains_key(&f) || arquivos.contains_key(&nome_compactado(&f))
+        });
+        if ok.is_empty() {
+            sem += 1;
+        } else {
+            com += 1;
+        }
+        conn.execute("UPDATE pacote SET archs_ok=?1 WHERE id=?2", params![ok, id])?;
+    }
+    Ok((com + sem, com, sem))
+}
+
 pub fn reavaliar_assinaturas(amb: &Ambiente, conn: &Connection) -> Result<(usize, usize)> {
     let mut st = conn.prepare(
         "SELECT p.id, p.assinatura, a.sha256 FROM pacote p JOIN arquivo a ON a.pacote_id=p.id

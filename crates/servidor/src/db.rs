@@ -7,7 +7,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use std::path::Path;
 
-const VERSAO_ESQUEMA: i64 = 3;
+const VERSAO_ESQUEMA: i64 = 4;
 
 const ESQUEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS pacote(
@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS pacote(
     assinante TEXT,
     completo INTEGER NOT NULL,
     faltando INTEGER NOT NULL DEFAULT 0,
+    archs_ok TEXT,
     modo TEXT NOT NULL,
     tamanho INTEGER NOT NULL,
     n_arquivos INTEGER NOT NULL,
@@ -143,6 +144,11 @@ pub fn abrir(caminho: &Path) -> Result<Connection> {
             if !tem {
                 conn.execute_batch(&format!("ALTER TABLE ingestao ADD COLUMN {col} {tipo}"))?;
             }
+        }
+        // v4: em quais arquiteturas o pacote tem tudo que precisa
+        let tem = conn.prepare("SELECT 1 FROM pragma_table_info('pacote') WHERE name='archs_ok'")?.exists([])?;
+        if !tem {
+            conn.execute_batch("ALTER TABLE pacote ADD COLUMN archs_ok TEXT")?;
         }
         conn.execute_batch(&format!("PRAGMA user_version={VERSAO_ESQUEMA}"))?;
     }

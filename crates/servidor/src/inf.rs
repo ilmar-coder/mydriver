@@ -70,6 +70,9 @@ pub struct InfoDriver {
     pub modelos: Vec<ModeloInf>,
     /// Arquivos referenciados, relativos à pasta do INF, com `/`.
     pub arquivos: Vec<String>,
+    /// O que o Windows precisa para instalar em cada arquitetura dos modelos
+    /// (catálogo e arquivos daquela plataforma).
+    pub necessarios: Vec<(Arch, Vec<String>)>,
 }
 
 impl InfoDriver {
@@ -321,8 +324,44 @@ impl Inf {
         }
 
         info.modelos = self.modelos();
-        info.arquivos = self.arquivos_referenciados();
+        info.arquivos = self.arquivos_referenciados(None);
+        let mut archs: Vec<Arch> = info.modelos.iter().map(|m| m.arch).collect();
+        archs.sort_by_key(|a| a.como_str());
+        archs.dedup();
+        info.necessarios = archs.into_iter().map(|a| (a, self.necessarios(a))).collect();
         info
+    }
+
+    /// Catálogo e arquivos que a instalação em `arch` usa: a seção sem
+    /// decoração mais a da plataforma (`SourceDisksFiles.amd64`), e o
+    /// `CatalogFile` mais específico (`.NTamd64`, senão `.NT`, senão o geral).
+    pub fn necessarios(&self, arch: Arch) -> Vec<String> {
+        let mut out = self.arquivos_referenciados(Some(arch));
+        let mut cats: Vec<(u8, String)> = Vec::new();
+        for l in self.secao("version") {
+            let Some(k) = l.chave.as_deref() else { continue };
+            let k = k.to_ascii_lowercase();
+            let Some(dec) = k.strip_prefix("catalogfile") else { continue };
+            let dec = dec.trim_start_matches('.');
+            let nivel = match dec {
+                "" => 0,
+                "nt" => 1,
+                d if Arch::de_decoracao(d) == Some(arch) => 2,
+                _ => continue,
+            };
+            let v0 = l.valores.first().map(|v| self.expandir(v)).unwrap_or_default();
+            if let Some(c) = normalizar_caminho(&[&v0]) {
+                cats.push((nivel, c));
+            }
+        }
+        if let Some(max) = cats.iter().map(|c| c.0).max() {
+            for (n, c) in cats {
+                if n == max && !out.iter().any(|x| x.eq_ignore_ascii_case(&c)) {
+                    out.push(c);
+                }
+            }
+        }
+        out
     }
 
     fn modelos(&self) -> Vec<ModeloInf> {
@@ -383,12 +422,34 @@ impl Inf {
         out
     }
 
-    fn arquivos_referenciados(&self) -> Vec<String> {
+    /// Seções da família que valem para `arch` (`None`: todas).
+    fn secoes_para(&self, base: &str, arch: Option<Arch>) -> Vec<String> {
+        let b = base.to_ascii_lowercase();
+        self.secoes_da_familia(base)
+            .into_iter()
+            .filter(|n| match (arch, n.strip_prefix(&format!("{b}."))) {
+                (None, _) | (_, None) => true,
+                (Some(a), Some(d)) => {
+                    let p = d.split('.').next().unwrap_or("");
+                    let de = match p {
+                        "x86" => Some(Arch::X86),
+                        "amd64" => Some(Arch::Amd64),
+                        "arm64" => Some(Arch::Arm64),
+                        "ia64" => Some(Arch::Ia64),
+                        _ => Arch::de_decoracao(p),
+                    };
+                    de == Some(a)
+                }
+            })
+            .collect()
+    }
+
+    fn arquivos_referenciados(&self, arch: Option<Arch>) -> Vec<String> {
         // diskid = descrição, [arquivo-marca ou .cab], [não usado], [caminho], ...
         // Quando o segundo campo é um .cab (Epson e outros), os arquivos desse
         // disco estão dentro dele: o pacote guarda o .cab, não os arquivos soltos.
         let mut discos: HashMap<String, (String, Option<String>)> = HashMap::new();
-        for sec in self.secoes_da_familia("sourcedisksnames") {
+        for sec in self.secoes_para("sourcedisksnames", arch) {
             for l in self.secao(&sec) {
                 let Some(id) = &l.chave else { continue };
                 let caminho = l.valores.get(3).map(|v| self.expandir(v)).unwrap_or_default();
@@ -397,12 +458,17 @@ impl Inf {
                     .get(1)
                     .map(|v| self.expandir(v).trim().to_string())
                     .filter(|v| v.to_ascii_lowercase().ends_with(".cab"));
-                discos.entry(id.trim().to_string()).or_insert((caminho, cab));
+                // Com plataforma, a seção decorada vence a geral (como no Windows).
+                if arch.is_some() && sec.contains('.') {
+                    discos.insert(id.trim().to_string(), (caminho, cab));
+                } else {
+                    discos.entry(id.trim().to_string()).or_insert((caminho, cab));
+                }
             }
         }
         let mut out = Vec::new();
         let mut vistos = HashSet::new();
-        for sec in self.secoes_da_familia("sourcedisksfiles") {
+        for sec in self.secoes_para("sourcedisksfiles", arch) {
             for l in self.secao(&sec) {
                 let (nome, disco, subdir) = match &l.chave {
                     Some(k) => (
@@ -469,6 +535,18 @@ MODELO_PCL="HP DeskJet 2700 \
 PCL"
 DISCO="Disco 1"
 "#;
+
+    #[test]
+    fn necessarios_por_arquitetura() {
+        let t = "[Version]\nClass=Printer\nCatalogFile=geral.cat\nCatalogFile.NTamd64=x64.cat\n\
+                 [Manufacturer]\nM=M,NTamd64,NTx86\n[M.NTamd64]\nA=a,ID\n[M.NTx86]\nA=a,ID\n\
+                 [SourceDisksNames.x86]\n1=d,,,\\i386\n[SourceDisksNames.amd64]\n1=d,,,\\amd64\n\
+                 [SourceDisksFiles]\ncomum.gpd=1\n[SourceDisksFiles.x86]\nd32.dll=1\n[SourceDisksFiles.amd64]\nd64.dll=1\n";
+        let info = Inf::parse(t).info_driver();
+        let n = |a: Arch| info.necessarios.iter().find(|x| x.0 == a).unwrap().1.clone();
+        assert_eq!(n(Arch::Amd64), vec!["amd64/comum.gpd", "amd64/d64.dll", "x64.cat"]);
+        assert_eq!(n(Arch::X86), vec!["i386/comum.gpd", "i386/d32.dll", "geral.cat"]);
+    }
 
     #[test]
     fn le_inf_hp() {

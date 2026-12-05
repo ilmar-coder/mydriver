@@ -140,6 +140,12 @@ fn ingere_busca_e_deduplica() {
     assert_eq!(r.candidatos[0].modelo, "EPSON L3110 Series");
     assert_eq!(r.candidatos[0].motivo, Motivo::NomeExato);
 
+    // só o modelo, sem a marca
+    let r = busca::buscar(&conn, &PedidoBusca { modelo: Some("l3110".into()), ..Default::default() }).unwrap();
+    assert_eq!(r.candidatos[0].modelo, "EPSON L3110 Series", "{:#?}", r.candidatos);
+    assert_eq!(r.candidatos[0].motivo, Motivo::NomeExato);
+    assert_eq!(r.fabricante_detectado, None);
+
     // modelo vizinho não pode casar por engano
     let r = busca::buscar(&conn, &PedidoBusca { modelo: Some("Epson L3160".into()), ..Default::default() }).unwrap();
     assert!(r.candidatos.is_empty(), "{:#?}", r.candidatos);
@@ -149,6 +155,13 @@ fn ingere_busca_e_deduplica() {
     assert_eq!(rel2.pacotes_novos, 0);
     assert_eq!(rel2.pacotes_duplicados, 1);
     assert_eq!(db::estatisticas(&conn).unwrap().arquivos, 4);
+
+    // o pacote completo instala na arquitetura dos modelos, e reler os INFs guardados dá o mesmo
+    let archs: String = conn.query_row("SELECT archs_ok FROM pacote", [], |r| r.get(0)).unwrap();
+    assert!(!archs.is_empty());
+    assert_eq!(ingerir::reavaliar_completude(&amb, &conn).unwrap(), (1, 1, 0));
+    let depois: String = conn.query_row("SELECT archs_ok FROM pacote", [], |r| r.get(0)).unwrap();
+    assert_eq!(archs, depois);
 
     // e a pasta de trabalho fica limpa
     assert_eq!(std::fs::read_dir(&amb.dirs.trabalho).unwrap().count(), 0);

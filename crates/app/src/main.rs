@@ -30,6 +30,13 @@ enum Msg {
     Atualizado(Result<std::path::PathBuf, String>),
     Aplicativos(String, Result<Vec<Aplicativo>, String>),
     ConsultaIp(Result<Impressora, String>),
+    TodosApps(Result<Vec<Aplicativo>, String>),
+}
+
+#[derive(PartialEq, Clone, Copy)]
+enum Tela {
+    Drivers,
+    Aplicativos,
 }
 
 /// Aplicativos da marca da última busca.
@@ -82,6 +89,10 @@ struct App {
     /// IP para a busca por modelo digitado (quando a impressora não disse o modelo).
     ip_manual: Option<String>,
     logo: Option<egui::TextureHandle>,
+    tela: Tela,
+    /// Todos os aplicativos da biblioteca (aba Aplicativos) e a marca escolhida.
+    todos_apps: Option<Result<Vec<Aplicativo>, String>>,
+    filtro_marca: Option<String>,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
 }
@@ -144,6 +155,9 @@ impl App {
             aviso_ip: None,
             ip_manual: None,
             logo: carregar_logo(&cc.egui_ctx),
+            tela: Tela::Drivers,
+            todos_apps: None,
+            filtro_marca: None,
             tx,
             rx,
         };
@@ -314,6 +328,7 @@ impl App {
                     let marca = pedido
                         .fabricante
                         .clone()
+                        .or_else(|| r.as_ref().ok().and_then(|x| x.fabricante_detectado.clone()))
                         .or_else(|| r.as_ref().ok().and_then(|x| x.candidatos.first()).map(|c| c.fabricante.clone()))
                         .or_else(|| pedido.modelo.as_deref().and_then(|m| m.split_whitespace().next()).map(String::from));
                     if let Some(m) = marca {
@@ -374,6 +389,7 @@ impl App {
                         Err(e) => self.aviso_ip = Some(Err(e)),
                     }
                 }
+                Msg::TodosApps(r) => self.todos_apps = Some(r),
                 Msg::Teste(r) => self.teste_config = Some(r),
                 Msg::Versao(r) => match r {
                     Ok(v) => self.nova_versao = v,
@@ -390,6 +406,21 @@ impl App {
         }
     }
 
+    fn abrir_aplicativos(&mut self, marca: Option<String>) {
+        self.tela = Tela::Aplicativos;
+        if marca.is_some() {
+            self.filtro_marca = marca;
+        }
+        if !matches!(self.todos_apps, Some(Ok(_))) {
+            self.todos_apps = None;
+            let cfg = self.cfg.clone();
+            let t = self.tx.clone();
+            std::thread::spawn(move || {
+                let _ = t.send(Msg::TodosApps(cliente::aplicativos(&cfg, "")));
+            });
+        }
+    }
+
     fn topo(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             if let Some(l) = &self.logo {
@@ -400,6 +431,19 @@ impl App {
                 ui.label(RichText::new("MyDriver").size(19.0).strong().color(TEXTO));
                 ui.label(RichText::new(format!("Drivers de impressora · v{}", atualizacao::versao_atual())).small().color(TEXTO_FRACO));
             });
+            ui.add_space(24.0);
+            for (tela, nome) in [(Tela::Drivers, "🖨  Drivers"), (Tela::Aplicativos, "📦  Aplicativos")] {
+                let ativa = self.tela == tela;
+                let txt = RichText::new(nome).strong().color(if ativa { ACENTO_ESCURO } else { TEXTO_FRACO });
+                let b = egui::Button::new(txt).fill(if ativa { ACENTO_CLARO } else { Color32::TRANSPARENT }).stroke(Stroke::NONE);
+                if ui.add(b).clicked() {
+                    if tela == Tela::Aplicativos {
+                        self.abrir_aplicativos(None);
+                    } else {
+                        self.tela = tela;
+                    }
+                }
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("⚙  Configurações").clicked() {
                     self.mostrar_config = true;
@@ -586,10 +630,16 @@ impl App {
                 }
                 None => {}
             }
-            ui.label(
-                fraco("A impressora precisa já estar no Wi‑Fi. Para colocá-la na rede pela 1ª vez, use o instalador da marca em Aplicativos.")
-                    .small(),
+            ui.add(
+                egui::Label::new(
+                    fraco("A impressora precisa já estar no Wi‑Fi. Para colocá-la na rede pela 1ª vez, use o instalador da marca:").small(),
+                )
+                .wrap(),
             );
+            if ui.link("📦 Abrir Aplicativos (instaladores das marcas)").clicked() {
+                let marca = self.apps.as_ref().map(|a| a.marca.clone());
+                self.abrir_aplicativos(marca);
+            }
         });
 
         ui.add_space(8.0);
@@ -830,35 +880,74 @@ impl App {
                 tema::secao(ui, &format!("Aplicativos {}", v[0].fabricante));
                 ui.label(fraco("Utilitários da marca (scanner, configuração de rede...). O instalador abre normalmente, como se baixado do site do fabricante.").small());
                 for a in v {
-                    tema::cartao(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.vertical(|ui| {
-                                ui.set_max_width((ui.available_width() - 230.0).max(160.0));
-                                ui.add(egui::Label::new(RichText::new(&a.nome).strong().color(TEXTO)).wrap());
-                                let mut info = vec![];
-                                if let Some(v) = &a.versao {
-                                    info.push(format!("versão {v}"));
-                                }
-                                info.push(format!("{:.0} MB", (a.tamanho as f64 / 1e6).max(0.1)));
-                                ui.label(fraco(info.join(" · ")).small());
-                                if let Some(d) = &a.descricao {
-                                    ui.add(egui::Label::new(RichText::new(d).small()).wrap());
-                                }
-                            });
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if cfg!(windows) && ui.add_enabled(!self.ocupado, egui::Button::new("Só baixar")).clicked() {
-                                    acao = Some((a.clone(), false));
-                                }
-                                let rotulo = if cfg!(windows) { "Baixar e abrir" } else { "Baixar" };
-                                if ui.add_enabled(!self.ocupado, tema::botao_principal(rotulo)).clicked() {
-                                    acao = Some((a.clone(), cfg!(windows)));
-                                }
-                            });
-                        });
-                    });
+                    if let Some(abrir) = cartao_aplicativo(ui, a, self.ocupado) {
+                        acao = Some((a.clone(), abrir));
+                    }
                     ui.add_space(2.0);
                 }
             }
+        }
+        if let Some((a, abrir)) = acao {
+            self.baixar_aplicativo(&a, abrir);
+        }
+    }
+
+    /// Aba Aplicativos: tudo que está na biblioteca, por marca.
+    fn tela_aplicativos(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("Aplicativos das marcas").size(20.0).strong().color(TEXTO));
+        ui.label(fraco("Instaladores completos, utilitários de scanner e de configuração de rede/Wi‑Fi. O instalador abre como se baixado do site do fabricante."));
+        ui.add_space(6.0);
+        let v = match &self.todos_apps {
+            None => {
+                ui.spinner();
+                return;
+            }
+            Some(Err(e)) => {
+                ui.colored_label(VERMELHO, e);
+                if ui.button("Tentar de novo").clicked() {
+                    self.todos_apps = None;
+                    self.abrir_aplicativos(None);
+                }
+                return;
+            }
+            Some(Ok(v)) if v.is_empty() => {
+                tema::cartao(ui, |ui| {
+                    ui.label(fraco("Nenhum aplicativo na biblioteca ainda. Envie pelo painel do servidor, seção Aplicativos."));
+                });
+                return;
+            }
+            Some(Ok(v)) => v.clone(),
+        };
+        let mut marcas: Vec<(String, String, usize)> = Vec::new();
+        for a in &v {
+            match marcas.iter_mut().find(|m| m.0 == a.fabricante_canon) {
+                Some(m) => m.2 += 1,
+                None => marcas.push((a.fabricante_canon.clone(), a.fabricante.clone(), 1)),
+            }
+        }
+        let filtro = self.filtro_marca.as_deref().map(normalizar_fabricante).filter(|f| marcas.iter().any(|m| &m.0 == f));
+        ui.horizontal_wrapped(|ui| {
+            if ui.selectable_label(filtro.is_none(), format!("Todas ({})", v.len())).clicked() {
+                self.filtro_marca = None;
+            }
+            for (canon, nome, n) in &marcas {
+                if ui.selectable_label(filtro.as_deref() == Some(canon.as_str()), format!("{nome} ({n})")).clicked() {
+                    self.filtro_marca = Some(canon.clone());
+                }
+            }
+        });
+        ui.add_space(6.0);
+        let mut acao: Option<(Aplicativo, bool)> = None;
+        let mut marca_atual = String::new();
+        for a in v.iter().filter(|a| filtro.as_deref().is_none_or(|f| a.fabricante_canon == f)) {
+            if a.fabricante_canon != marca_atual {
+                marca_atual = a.fabricante_canon.clone();
+                tema::secao(ui, &a.fabricante);
+            }
+            if let Some(abrir) = cartao_aplicativo(ui, a, self.ocupado) {
+                acao = Some((a.clone(), abrir));
+            }
+            ui.add_space(2.0);
         }
         if let Some((a, abrir)) = acao {
             self.baixar_aplicativo(&a, abrir);
@@ -903,6 +992,38 @@ impl App {
             }
         });
     }
+}
+
+/// Cartão de um aplicativo. Devolve `Some(abrir)` quando um botão foi clicado.
+fn cartao_aplicativo(ui: &mut egui::Ui, a: &Aplicativo, ocupado: bool) -> Option<bool> {
+    let mut acao = None;
+    tema::cartao(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.set_max_width((ui.available_width() - 230.0).max(160.0));
+                ui.add(egui::Label::new(RichText::new(&a.nome).strong().color(TEXTO)).wrap());
+                let mut info = vec![];
+                if let Some(v) = &a.versao {
+                    info.push(format!("versão {v}"));
+                }
+                info.push(format!("{:.0} MB", (a.tamanho as f64 / 1e6).max(0.1)));
+                ui.label(fraco(info.join(" · ")).small());
+                if let Some(d) = &a.descricao {
+                    ui.add(egui::Label::new(RichText::new(d).small()).wrap());
+                }
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if cfg!(windows) && ui.add_enabled(!ocupado, egui::Button::new("Só baixar")).clicked() {
+                    acao = Some(false);
+                }
+                let rotulo = if cfg!(windows) { "Baixar e abrir" } else { "Baixar" };
+                if ui.add_enabled(!ocupado, tema::botao_principal(rotulo)).clicked() {
+                    acao = Some(cfg!(windows));
+                }
+            });
+        });
+    });
+    acao
 }
 
 fn arch_rotulo(a: Arch) -> &'static str {
@@ -981,7 +1102,10 @@ impl eframe::App for App {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     self.faixa_atualizacao(ui);
                     self.andamento_atual(ui);
-                    self.resultados(ui);
+                    match self.tela {
+                        Tela::Drivers => self.resultados(ui),
+                        Tela::Aplicativos => self.tela_aplicativos(ui),
+                    }
                 });
             });
         self.janela_config(&ctx);

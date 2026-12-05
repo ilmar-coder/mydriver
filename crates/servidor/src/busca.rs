@@ -77,9 +77,15 @@ pub fn buscar(conn: &Connection, pedido: &PedidoBusca) -> Result<RespostaBusca> 
         .fabricante
         .clone()
         .or_else(|| d1284.fabricante.clone())
-        .or_else(|| pedido.modelo.as_ref().and_then(|m| m.split_whitespace().next().map(String::from)))
         .map(|f| normalizar_fabricante(&f))
-        .filter(|f| !f.is_empty());
+        .filter(|f| !f.is_empty())
+        .or_else(|| {
+            // Modelo digitado: a 1ª palavra só vale como marca se for uma marca
+            // conhecida ("epson l3250"); "l3250" sozinho busca pelo número.
+            let p = pedido.modelo.as_deref()?.split_whitespace().next()?;
+            let f = normalizar_fabricante(p);
+            marca_conhecida(conn, &f).then_some(f)
+        });
     let modelo_txt = pedido.modelo.clone().or_else(|| d1284.modelo.clone());
     let compacto = modelo_txt.as_deref().map(nome_compacto).unwrap_or_default();
     if !compacto.is_empty() {
@@ -150,6 +156,13 @@ pub fn buscar(conn: &Connection, pedido: &PedidoBusca) -> Result<RespostaBusca> 
     Ok(RespostaBusca { candidatos, fabricante_detectado: fabricante, modelo_detectado: modelo_txt })
 }
 
+fn marca_conhecida(conn: &Connection, canon: &str) -> bool {
+    !canon.is_empty()
+        && conn
+            .query_row("SELECT 1 FROM modelo WHERE fabricante_canon=?1 LIMIT 1", [canon], |_| Ok(()))
+            .is_ok()
+}
+
 /// Dígitos do pedido que cabem no tamanho da chave (o Windows trunca o ID).
 fn dig_req_prefix(_todos: &[String], prefixo: &str, chave: &str) -> Vec<String> {
     grupos_digitos(&prefixo[..chave.len().min(prefixo.len())])
@@ -171,7 +184,7 @@ fn carregar(conn: &Connection, achados: HashMap<i64, Achado>, arch: Option<Arch>
     for bloco in ids.chunks(500) {
         let sql = format!(
             "SELECT m.id, m.pacote_id, m.nome, m.fabricante, m.arch, m.secao, i.caminho, p.classe, p.versao,
-                    p.data, p.assinatura, p.assinante, p.completo, p.tamanho
+                    p.data, p.assinatura, p.assinante, p.completo, p.tamanho, p.archs_ok
              FROM modelo m JOIN pacote p ON p.id=m.pacote_id JOIN inf i ON i.id=m.inf_id
              WHERE m.id IN ({})",
             marcadores(bloco.len())
@@ -193,14 +206,20 @@ fn carregar(conn: &Connection, achados: HashMap<i64, Achado>, arch: Option<Arch>
                 r.get::<_, Option<String>>(11)?,
                 r.get::<_, bool>(12)?,
                 r.get::<_, i64>(13)?,
+                r.get::<_, Option<String>>(14)?,
             ))
         })?;
         for l in linhas {
-            let (mid, pacote_id, nome, fab, arch_s, secao, inf, classe, versao, data, ass, assinante, completo, tam) = l?;
+            let (mid, pacote_id, nome, fab, arch_s, secao, inf, classe, versao, data, ass, assinante, completo, tam, archs_ok) = l?;
             let a_modelo = Arch::de_str(&arch_s).unwrap_or(Arch::X86);
             if arch.is_some_and(|a| a != a_modelo) {
                 continue;
             }
+            // Completo para a arquitetura deste modelo (pacotes antigos: o geral).
+            let completo = match &archs_ok {
+                Some(v) => v.split(',').any(|x| x == a_modelo.como_str()),
+                None => completo,
+            };
             let achado = &achados[&mid];
             let assinatura = Assinatura::de_str(&ass);
             let mut pontos = achado.pontos;
