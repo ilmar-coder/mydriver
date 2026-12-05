@@ -5,6 +5,8 @@ Anote as mudanças em **Não lançado**; o `scripts/nova-versao.sh` transforma e
 
 ## [Não lançado]
 
+## [0.2.7] - 2026-12-04
+
 ### Novo
 - App do técnico: aba **Aplicativos** no topo, com os instaladores e utilitários de todas as marcas (filtro por marca). O aviso de impressora Wi‑Fi leva direto para ela.
 - Servidor: cada pacote guarda em quais arquiteturas (64/32 bits) tem todos os arquivos. Comandos `reavaliar-completude` (recalcula o que já está guardado) e `remover-incompletos` (lista; com `--apagar`, remove os que não instalam em nenhuma).
