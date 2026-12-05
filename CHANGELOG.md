@@ -5,6 +5,9 @@ Anote as mudanças em **Não lançado**; o `scripts/nova-versao.sh` transforma e
 
 ## [Não lançado]
 
+### Mudado
+- Servidor: driver que não tem tudo para instalar em nenhuma arquitetura (faltam .cab, .dll, .cat...) é **recusado no envio** e não entra no catálogo. O painel mostra quantos foram recusados e o log diz quais arquivos faltam; se o envio inteiro for recusado, ele fica como erro e o original é apagado (não vai para falhas/).
+
 ## [0.2.7] - 2026-12-04
 
 ### Novo

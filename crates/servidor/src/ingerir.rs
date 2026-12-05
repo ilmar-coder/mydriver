@@ -50,6 +50,9 @@ pub struct Relatorio {
     pub compactados_abertos: u64,
     pub compactados_falhos: u64,
     pub pacotes_incompletos: u64,
+    /// Drivers recusados: faltam arquivos para instalar em qualquer arquitetura.
+    #[serde(default)]
+    pub pacotes_recusados: u64,
     pub erros: Vec<String>,
 }
 
@@ -345,6 +348,30 @@ fn processar_pasta(
         }
     }
 
+    // Sem tudo que o Windows precisa em nenhuma arquitetura, o driver não
+    // instala: não entra no catálogo.
+    let archs_ok = archs_completas(aceitos.iter().map(|(_, i)| ("", i)), |f| {
+        let f = f.to_lowercase();
+        mapa.contains_key(&f) || mapa.contains_key(&nome_compactado(&f))
+    });
+    if archs_ok.is_empty() {
+        rel.pacotes_recusados += 1;
+        let mut exemplos: Vec<&str> = faltando.iter().map(String::as_str).take(4).collect();
+        if faltando.len() > 4 {
+            exemplos.push("...");
+        }
+        rel.erro(
+            log,
+            format!(
+                "recusado {}: faltam {} arquivo(s) para instalar ({}) — envie o driver completo do fabricante",
+                aceitos.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", "),
+                faltando.len(),
+                exemplos.join(", ")
+            ),
+        );
+        return Ok(());
+    }
+
     // 3. calcular os hashes e o ID do pacote
     let mut arquivos: Vec<ArquivoPacote> = Vec::with_capacity(escolhidos.len());
     let mut caminhos: Vec<PathBuf> = Vec::with_capacity(escolhidos.len());
@@ -412,10 +439,6 @@ fn processar_pasta(
         .unwrap_or_else(|| "Desconhecido".into());
     let tamanho: u64 = arquivos.iter().map(|a| a.tamanho).sum();
     let completo = faltando.is_empty();
-    let archs_ok = archs_completas(aceitos.iter().map(|(_, i)| ("", i)), |f| {
-        let f = f.to_lowercase();
-        mapa.contains_key(&f) || mapa.contains_key(&nome_compactado(&f))
-    });
 
     let tx = conn.transaction()?;
     tx.execute(
@@ -513,8 +536,6 @@ fn processar_pasta(
     Ok(())
 }
 
-/// Recalcula a assinatura de cada pacote com os `.cat` já guardados (a melhor
-/// entre eles). Para pacotes indexados antes de uma correção no leitor.
 /// Arquiteturas (`"amd64,x86"`) em que todos os INFs do pacote têm o que
 /// precisam. `infos`: (pasta do INF dentro do pacote, com `/` no fim, e o INF).
 fn archs_completas<'a>(infos: impl Iterator<Item = (&'a str, &'a InfoDriver)> + Clone, tem: impl Fn(&str) -> bool) -> String {
@@ -570,6 +591,8 @@ pub fn reavaliar_completude(amb: &Ambiente, conn: &Connection) -> Result<(usize,
     Ok((com + sem, com, sem))
 }
 
+/// Recalcula a assinatura de cada pacote com os `.cat` já guardados (a melhor
+/// entre eles). Para pacotes indexados antes de uma correção no leitor.
 pub fn reavaliar_assinaturas(amb: &Ambiente, conn: &Connection) -> Result<(usize, usize)> {
     let mut st = conn.prepare(
         "SELECT p.id, p.assinatura, a.sha256 FROM pacote p JOIN arquivo a ON a.pacote_id=p.id

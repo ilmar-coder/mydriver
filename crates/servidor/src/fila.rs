@@ -83,6 +83,9 @@ pub fn processar(amb: &Ambiente, conn: &mut rusqlite::Connection, id: i64, orige
         }
         Ok(rel)
     });
+    // Todos os drivers recusados (faltam arquivos): falha, e o original não
+    // serve para nada, então não vai para falhas/.
+    let tudo_recusado = matches!(&r, Ok(rel) if rel.pacotes_recusados > 0 && rel.pacotes_novos == 0 && rel.pacotes_duplicados == 0);
     // A senha informada abriu o arquivo: fica guardada para os próximos.
     if let (Ok(rel), Some(s)) = (&r, &senha_envio) {
         if rel.compactados_abertos > 0 {
@@ -90,6 +93,17 @@ pub fn processar(amb: &Ambiente, conn: &mut rusqlite::Connection, id: i64, orige
         }
     }
     match r {
+        Ok(rel) if tudo_recusado && rel.compactados_falhos == 0 => {
+            log.push_str(
+                "Nenhum driver completo: faltam arquivos para instalar (.cab, .dll, .cat...). \
+                 Envie o driver completo baixado do site do fabricante.\n",
+            );
+            let json = serde_json::to_string(&rel).ok();
+            if na_entrada {
+                remover(&caminho);
+            }
+            let _ = db::marcar_fim(conn, id, false, json.as_deref(), &log);
+        }
         Ok(rel) if na_entrada && rel.compactados_falhos > 0 => {
             // Achou drivers, mas algum compactado lá dentro não abriu: guarda o
             // original em vez de apagar, para não perder o que não foi lido.

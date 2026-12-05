@@ -169,9 +169,9 @@ async function fila(){
     const r = await api('api/v1/ingestoes');
     t.innerHTML = '<tr><th>#</th><th>Origem</th><th>Status</th><th>Resultado</th></tr>' + r.map(i => {
       const rel = i.relatorio;
-      const res = rel ? `${rel.pacotes_novos} pacotes novos, ${rel.pacotes_duplicados} repetidos, ${rel.modelos_novos} modelos, ${mb(rel.bytes_novos)} guardados de ${mb(rel.bytes_entrada)}` : '';
+      const res = rel ? `${rel.pacotes_novos} pacotes novos, ${rel.pacotes_duplicados} repetidos, ${rel.modelos_novos} modelos, ${mb(rel.bytes_novos)} guardados de ${mb(rel.bytes_entrada)}${rel.pacotes_recusados ? `, <span class="erro">${rel.pacotes_recusados} recusado(s): faltam arquivos</span>` : ''}` : '';
       return `<tr><td>${i.id}</td><td>${esc(i.origem.split('/').pop())}<div class="mut">${esc(i.criado_em)}</div></td>
-        <td class="${esc(i.status)}">${esc(i.status)}${i.status === 'pendente' || i.status === 'processando' ? `<div><button class="sec mini" onclick="cancelarIngestao(${i.id})">Cancelar</button></div>` : ''}${i.status === 'erro' || (i.log || '').includes('ficou guardado em falhas/') ? `<div><button class="sec mini" onclick="repetir(${i.id}, ${(i.log || '').includes('senha')})">Tentar de novo</button></div>` : ''}</td><td>${res}${i.log ? `<details><summary class="mut">log</summary><pre>${esc(i.log)}</pre></details>`:''}</td></tr>`
+        <td class="${esc(i.status)}">${esc(i.status)}${i.status === 'pendente' || i.status === 'processando' ? `<div><button class="sec mini" onclick="cancelarIngestao(${i.id})">Cancelar</button></div>` : ''}${(i.status === 'erro' && !(i.log || '').includes('Nenhum driver completo')) || (i.log || '').includes('ficou guardado em falhas/') ? `<div><button class="sec mini" onclick="repetir(${i.id}, ${(i.log || '').includes('senha')})">Tentar de novo</button></div>` : ''}</td><td>${res}${i.log ? `<details><summary class="mut">log</summary><pre>${esc(i.log)}</pre></details>`:''}</td></tr>`
     }).join('');
   } catch(e) { t.innerHTML = `<tr><td class="mut">${esc(e.message)}</td></tr>` }
 }

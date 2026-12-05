@@ -199,6 +199,7 @@ fn compactado_com_senha() {
     std::fs::write(src.join("e_l3150.inf"), INF).unwrap();
     std::fs::write(src.join("E_L3150.GPD"), b"gpd").unwrap();
     std::fs::write(src.join("bin/eplib.dll"), b"dll").unwrap();
+    std::fs::write(src.join("teste.cat"), b"cat").unwrap();
     let arq = dir.path().join("Driver protegido.7z");
     let st = std::process::Command::new(&sete)
         .args(["a", "-pSegredo1", "-mhe=on", "-bd"])
@@ -221,4 +222,21 @@ fn compactado_com_senha() {
     assert!(e.contains("nenhuma serviu"), "{e}");
     let rel = rodar(&mut conn, &["errada", "Segredo1"]).unwrap();
     assert_eq!(rel.pacotes_novos, 1);
+}
+
+#[test]
+fn recusa_driver_sem_os_arquivos() {
+    let tmp = tempfile::tempdir().unwrap();
+    let amb = ambiente(tmp.path());
+    let mut conn = db::abrir(&amb.dirs.banco).unwrap();
+    let d = tmp.path().join("epson");
+    std::fs::create_dir_all(&d).unwrap();
+    // só o .inf e o .gpd: faltam o catálogo e a DLL
+    std::fs::write(d.join("e_l3150.inf"), INF).unwrap();
+    std::fs::write(d.join("E_L3150.GPD"), "gpd").unwrap();
+    let rel = ingerir::ingerir(&amb, &mut conn, &d, &ingerir::Opcoes::default(), &mut |_| {}).unwrap();
+    assert_eq!(rel.pacotes_novos, 0);
+    assert_eq!(rel.pacotes_recusados, 1);
+    assert!(rel.erros[0].contains("faltam 2 arquivo(s)"), "{:?}", rel.erros);
+    assert_eq!(db::estatisticas(&conn).unwrap().pacotes, 0);
 }
